@@ -196,15 +196,6 @@ jobs:
         if: always()
         id: treemap_tests
         run: python scripts/test-verify-treemap.py
-      - name: Verify sankey flow conservation
-        if: always()
-        id: sankey
-        run: python scripts/verify-sankey.py --all
-
-      - name: Verify sankey checker
-        if: always()
-        id: sankey_tests
-        run: python scripts/test-verify-sankey.py
 
       - name: Verify dumbbell domain and contrast rules
         if: always()
@@ -224,6 +215,16 @@ jobs:
         if: always()
         id: slopegraph_tests
         run: python scripts/test-verify-slopegraph.py
+
+      - name: Verify sankey flow conservation
+        if: always()
+        id: sankey
+        run: python scripts/verify-sankey.py --all
+
+      - name: Verify sankey checker
+        if: always()
+        id: sankey_tests
+        run: python scripts/test-verify-sankey.py
 
       - name: Verify generated icon assets
         if: always()
