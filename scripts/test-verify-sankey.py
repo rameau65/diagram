@@ -565,6 +565,31 @@ def main() -> int:
                 "a ribbon whose fill comes from a stylesheet rule",
             )
 
+        # 8s. The intersection the two earlier guards left open: a CONTAINER
+        #     carrying a style or class. Geometry could not carry one and a
+        #     container could not carry the paint attributes, but nothing
+        #     stopped <svg style="fill:none"> — which every ribbon inherits.
+        for name, mutated, why in (
+            ("sty-svg",
+             source.replace('<svg viewBox="0 0 1000 500"',
+                            '<svg style="fill:none" viewBox="0 0 1000 500"', 1),
+             "an svg carrying an inline paint style"),
+            ("sty-width",
+             source.replace('<svg viewBox="0 0 1000 500"',
+                            '<svg style="stroke-width:30" viewBox="0 0 1000 500"', 1),
+             "an svg carrying an inline stroke-width style"),
+            # The element a contributor would actually reach for. There is no
+            # <g> in the shipped example, so this fixture introduces the group
+            # along with the style - which is how it would arrive in practice.
+            ("sty-group",
+             source.replace('aria-labelledby="sankey-title sankey-desc">',
+                            'aria-labelledby="sankey-title sankey-desc">\n      <g style="fill:none">', 1)
+                   .replace("    </svg>", "      </g>\n    </svg>", 1),
+             "a group carrying an inline paint style"),
+        ):
+            case(failures, directory, name, mutated, source,
+                 "can set a paint property", why)
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.

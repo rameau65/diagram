@@ -66,12 +66,15 @@ correct, and catching them properly would mean reimplementing a browser.
 The same applies one level down, and it is stated as an invariant rather than a
 blocklist because the indirect routes do not enumerate - a class, an inline
 style, a bare element selector, a rule on a container, an inherited attribute.
-Patching them one at a time is an infinite ladder, so: `stroke-width` may appear
-ONLY as an attribute on the element it applies to, and a <path> or <rect> may not
-carry a `style` or a `class` at all. Stroke width IS apparent volume - a ribbon
-with style="stroke-width:30" renders 30px wider than the fill it is measured by,
-and a hairline under `svg path { stroke-width: 40px }` is a band. Properties go
-on the element, so what renders is what is measured.
+Patching them one at a time is an infinite ladder, so the rule is stated over two
+sets and both are closed. The PROPERTIES: fill, fill-opacity, opacity and
+stroke-width - fill decides whether a ribbon renders at all, stroke-width decides
+how wide it looks. The PLACES: they may appear only as a direct attribute on the
+element they paint, so no <path>, <rect>, <svg> or <g> may carry a `style` or a
+`class`, no container may carry them as attributes, and no stylesheet may declare
+them. Every one of those reaches a ribbon without appearing on it. Each of the
+three times this was narrowed to one property or one place, the next review found
+the sibling that had been left open.
 
 Declining to certify is the honest answer in both cases, and it costs nothing: no
 shipped sankey uses any of them.
@@ -98,8 +101,10 @@ ASSET_DIR = ROOT / "skills/diagram-design/assets"
 
 NUMBER = r"-?\d+(?:\.\d+)?"
 PATH_RE = re.compile(r"<path\b(?P<attrs>[^>]*)>", re.IGNORECASE)
-# Geometry whose rendered size must be readable from its own attributes alone.
-STYLED_GEOMETRY_RE = re.compile(r"<(?P<tag>path|rect)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
+# Every element that can paint, or be inherited from. One list, because splitting
+# it - geometry may not carry style/class, containers may not carry the paint
+# ATTRIBUTES - left exactly one gap open: a container carrying a style.
+STYLED_GEOMETRY_RE = re.compile(r"<(?P<tag>path|rect|svg|g)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
 # The two places stroke-width can reach geometry without appearing on it.
 STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>(?P<css>.*?)</style>", re.IGNORECASE | re.DOTALL)
 CONTAINER_RE = re.compile(r"<(?P<tag>svg|g)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
@@ -524,22 +529,26 @@ def check(path: Path) -> list[str]:
                 f"every check below could pass on a figure that draws something else. "
                 f"Lay sankey geometry out in absolute coordinates instead"
             )
-    # Same principle, one level down. Every judgement below is made from the
-    # attributes on a <path> or <rect>, so a geometry element may not carry a
-    # `style` or `class`: either can set stroke-width from somewhere this
-    # checker does not read, and stroke-width is apparent volume. A ribbon with
-    # style="stroke-width:30" renders 30px wider than the fill it is measured
-    # by, and a hairline with class="fat" is a band. Attributes or nothing.
+    # Same principle, one level down, over every element that can paint or be
+    # painted through: nothing here may carry a `style` or a `class`. Either can
+    # set a paint property from somewhere this checker does not read, and on an
+    # <svg> or <g> it reaches every ribbon below it — which is the gap left by
+    # banning style/class on geometry and paint ATTRIBUTES on containers, and
+    # never the intersection. A ribbon under style="stroke-width:30" renders
+    # 30px wider than the fill it is measured by, one under class="fat" is a
+    # band, and one under an ancestor's fill:none is not there at all.
     for m in STYLED_GEOMETRY_RE.finditer(source):
         attrs = dict(ATTR_RE.findall(m.group("attrs")))
         indirect = [k for k in ("style", "class") if k in attrs]
         if indirect:
             findings.append(
                 f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> carries "
-                f"{' and '.join(indirect)}, which can set stroke-width from outside the "
-                f"attributes this checker reads — and stroke width is apparent volume. "
-                f"Put sankey geometry properties in attributes so what renders is what "
-                f"is measured"
+                f"{' and '.join(indirect)}, which can set a paint property from outside "
+                f"the attributes this checker reads — and on a container it reaches every "
+                f"ribbon below it. `fill` decides whether a shape renders at all, and "
+                f"stroke width is apparent volume: under stroke-width:30 a ribbon draws "
+                f"30px wider than the fill it is measured by. Paint belongs in attributes "
+                f"on the element it paints, so what renders is what is measured"
             )
     # And the same principle stated as an invariant rather than a blocklist,
     # because the indirect routes do not enumerate: a class, a bare element
