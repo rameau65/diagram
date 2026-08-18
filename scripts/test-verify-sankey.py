@@ -285,6 +285,39 @@ def main() -> int:
             "a ribbon end overrunning the bar it attaches to",
         )
 
+        # 8g. Set stroke-width from CSS instead of an attribute. The attributes
+        #     this checker reads still say "hairline"; what renders is a band.
+        #     A class does it from the page stylesheet, inline style does it on
+        #     the element, and the same trick widens a real ribbon past the fill
+        #     it is measured by — so geometry may not carry style or class at
+        #     all. All three were live holes found in review.
+        styled = source.replace(
+            anchor,
+            '      <path d="M 520,176 L 752,88" fill="none" stroke="#2d3142" '
+            'stroke-width="1" stroke-dasharray="4 3" style="stroke-width:40px"/>\n' + anchor, 1)
+        case(
+            failures, directory, "css-inline", styled, source,
+            "apparent volume", "a hairline widened by an inline style",
+        )
+
+        classed = source.replace(
+            anchor,
+            '      <path class="fat" d="M 520,176 L 752,88" fill="none" stroke="#2d3142" '
+            'stroke-width="1" stroke-dasharray="4 3"/>\n' + anchor, 1
+        ).replace("<style>", "<style>\n    .fat { stroke-width: 40px; }", 1)
+        case(
+            failures, directory, "css-class", classed, source,
+            "apparent volume", "a hairline widened by a stylesheet class",
+        )
+
+        case(
+            failures, directory, "css-ribbon",
+            source.replace('<path d="M 520,80 C 636,80 636,88 752,88',
+                           '<path style="stroke-width:30" d="M 520,80 C 636,80 636,88 752,88', 1),
+            source, "apparent volume",
+            "a ribbon widened past its fill by an inline style",
+        )
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.

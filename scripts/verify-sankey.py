@@ -57,12 +57,19 @@ sums, or leave every check to pass vacuously. `--all` additionally refuses to ru
 unless all three shipped variants are present, because a glob that matches
 nothing reads no files, finds no faults, and exits 0.
 
-The widest guard is the first one to run. Everything here reads raw coordinates,
-which is only sound while the markup means what it says - so a file carrying a
-transform, a clip path, a mask or a hidden element is REFUSED, not checked. Any
-one of those breaks all five invariants above while every number this checker
-reads stays correct, and catching them properly would mean reimplementing a
-browser. Declining to certify is the honest answer, and it costs nothing: no
+The widest guards run first. Everything here reads raw coordinates, which is
+only sound while the markup means what it says - so a file carrying a transform,
+a clip path, a mask or a hidden element is REFUSED, not checked. Any one of those
+breaks all five invariants above while every number this checker reads stays
+correct, and catching them properly would mean reimplementing a browser.
+
+The same applies one level down: a <path> or <rect> may not carry a `style` or a
+`class`, because either can set stroke-width from somewhere this file does not
+read, and stroke width IS apparent volume. A ribbon with style="stroke-width:30"
+renders 30px wider than the fill it is measured by; a hairline with class="fat"
+is a band. Properties go in attributes, so what renders is what is measured.
+
+Declining to certify is the honest answer in both cases, and it costs nothing: no
 shipped sankey uses any of them.
 
 Pure Python and no browser, like every other gate in this repo.
@@ -87,6 +94,8 @@ ASSET_DIR = ROOT / "skills/diagram-design/assets"
 
 NUMBER = r"-?\d+(?:\.\d+)?"
 PATH_RE = re.compile(r"<path\b(?P<attrs>[^>]*)>", re.IGNORECASE)
+# Geometry whose rendered size must be readable from its own attributes alone.
+STYLED_GEOMETRY_RE = re.compile(r"<(?P<tag>path|rect)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
 NUMBER_RE = re.compile(NUMBER)
 COMMAND_RE = re.compile(r"[A-Za-z]")
 # The canonical ribbon: a move, a cubic down one edge, a straight end cap, a
@@ -332,6 +341,23 @@ def check(path: Path) -> list[str]:
                 f"what renders without changing the coordinates this checker reads — "
                 f"every check below could pass on a figure that draws something else. "
                 f"Lay sankey geometry out in absolute coordinates instead"
+            )
+    # Same principle, one level down. Every judgement below is made from the
+    # attributes on a <path> or <rect>, so a geometry element may not carry a
+    # `style` or `class`: either can set stroke-width from somewhere this
+    # checker does not read, and stroke-width is apparent volume. A ribbon with
+    # style="stroke-width:30" renders 30px wider than the fill it is measured
+    # by, and a hairline with class="fat" is a band. Attributes or nothing.
+    for m in STYLED_GEOMETRY_RE.finditer(source):
+        attrs = dict(ATTR_RE.findall(m.group("attrs")))
+        indirect = [k for k in ("style", "class") if k in attrs]
+        if indirect:
+            findings.append(
+                f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> carries "
+                f"{' and '.join(indirect)}, which can set stroke-width from outside the "
+                f"attributes this checker reads — and stroke width is apparent volume. "
+                f"Put sankey geometry properties in attributes so what renders is what "
+                f"is measured"
             )
     if findings:
         return findings
