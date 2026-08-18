@@ -124,6 +124,7 @@ NODE_TOL = 0.75          # px, in vs out at one node
 COLUMN_TOL = 1.0         # px, stage against stage
 SCALE_TOL = 4.0          # %, relative, drawn height vs printed value
 CONTROL_TOL = 0.5        # px, a Bezier control against where it must sit
+NON_VOLUME_MAX_STROKE = 2.0  # px, the widest a non-ribbon line may be drawn
 
 # Constructs that decouple what renders from what the markup literally says. A
 # checker that reads coordinates cannot reason about any of them, so a file
@@ -209,6 +210,26 @@ class Ribbon:
         return (self.x0 + self.x1) / 2
 
 
+def is_non_volume_path(attrs: dict) -> bool:
+    """The one non-ribbon path the reference permits: dashed, hairline, unfilled.
+
+    Every clause is load-bearing. Unfilled alone would let a fill="none" path
+    with a 40px stroke render as a band and skip every check below, because a
+    stroke that wide is exactly what a reader reads as volume. The dash pattern
+    is what marks the line as a different kind of relationship rather than a
+    thin ribbon, and the width cap keeps it from growing into one.
+    """
+    if attrs.get("fill", "").strip().lower() != "none":
+        return False
+    if not attrs.get("stroke-dasharray", "").strip():
+        return False
+    try:
+        width = float(attrs.get("stroke-width", "1"))
+    except ValueError:
+        return False
+    return width <= NON_VOLUME_MAX_STROKE
+
+
 def contained(top: float, bottom: float, bar: Bar) -> bool:
     """Both edges of a ribbon end inside the bar it attaches to.
 
@@ -241,11 +262,14 @@ def parse_ribbons(source: str, findings: list[str], name: str) -> list[Ribbon]:
         if commands == RIBBON_COMMANDS and len(nums) == RIBBON_COORDS:
             ribbons.append(Ribbon(nums, m.start()))
             continue
-        # An unfilled path encloses no area, so it cannot be claiming a volume:
-        # that is the dashed non-volume relationship the reference permits, and
-        # rejecting it would make this gate forbid a feature the type documents.
-        # It stays out of the conservation arithmetic either way.
-        if attrs.get("fill", "").strip().lower() == "none":
+        # The reference permits exactly one non-ribbon path: a DASHED, HAIRLINE,
+        # unfilled stroke for a relationship that is not a volume. Match that
+        # description and nothing wider. "Unfilled" alone is far too loose — a
+        # fill="none" path with a 40px stroke renders as a band indistinguishable
+        # from a ribbon and would skip every check below. Width is what a reader
+        # reads as volume, so the exemption is capped on stroke width and
+        # requires the dash pattern that marks it as a different kind of line.
+        if is_non_volume_path(attrs):
             continue
         findings.append(
             f"{name}:{line_of(source, m.start())}: <path> is neither a readable ribbon "

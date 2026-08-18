@@ -243,6 +243,27 @@ def main() -> int:
             "a filled path that is not a readable ribbon",
         )
 
+        # The exemption is narrow on purpose, and each clause needs its own
+        # case. "Unfilled" alone is not enough: a fill="none" path with a fat
+        # stroke renders as a band a reader reads as volume, and would skip
+        # every check below. Width cap and dash pattern are both load-bearing.
+        for name, frag, why in (
+            ("fat-stroke",
+             '<path d="M 520,176 L 752,88" fill="none" stroke="#2d3142" stroke-width="40"/>',
+             "an unfilled path drawn as a 40px band"),
+            ("fat-dashed",
+             '<path d="M 520,176 L 752,88" fill="none" stroke="#2d3142" stroke-width="40" stroke-dasharray="4 3"/>',
+             "a dashed unfilled path too wide to be a hairline"),
+            ("undashed",
+             '<path d="M 520,176 L 752,88" fill="none" stroke="#2d3142" stroke-width="1"/>',
+             "an unfilled hairline with no dash pattern"),
+        ):
+            case(
+                failures, directory, name,
+                source.replace(anchor, "      " + frag + "\n" + anchor, 1),
+                source, "neither a readable ribbon", why,
+            )
+
         # 8e. Blank a node's printed value. Its drawn height is then compared
         #     against nothing, and the fidelity check quietly shrinks its sample
         #     rather than failing — which is how a label-format change once
