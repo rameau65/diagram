@@ -428,6 +428,23 @@ def main() -> int:
             else:
                 print("OK: a dashed relationship written 0.75px is accepted")
 
+        # 8n. Un-fill an EXISTING ribbon. Every coordinate is untouched, so
+        #     conservation still balances and no width has changed — but the
+        #     shape paints nothing, and the reader sees a gap where the flow
+        #     should be. An earlier probe missed this by ADDING an unfilled
+        #     ribbon, which broke the sums and got caught for the wrong reason.
+        target = 'fill="rgba(235,108,54,0.16)" stroke="#f5f5f5" stroke-width="0.75"'
+        for name, repl in (
+            ("inv-none", 'fill="none" stroke="#f5f5f5" stroke-width="0.75"'),
+            ("inv-transparent", 'fill="transparent" stroke="#f5f5f5" stroke-width="0.75"'),
+            ("inv-alpha0", 'fill="rgba(235,108,54,0)" stroke="#f5f5f5" stroke-width="0.75"'),
+        ):
+            case(
+                failures, directory, name,
+                source.replace(target, repl, 1), source,
+                "paints no fill", f"a ribbon made invisible by {name.split('-', 1)[1]}",
+            )
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.
