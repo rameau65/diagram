@@ -63,11 +63,15 @@ a clip path, a mask or a hidden element is REFUSED, not checked. Any one of thos
 breaks all five invariants above while every number this checker reads stays
 correct, and catching them properly would mean reimplementing a browser.
 
-The same applies one level down: a <path> or <rect> may not carry a `style` or a
-`class`, because either can set stroke-width from somewhere this file does not
-read, and stroke width IS apparent volume. A ribbon with style="stroke-width:30"
-renders 30px wider than the fill it is measured by; a hairline with class="fat"
-is a band. Properties go in attributes, so what renders is what is measured.
+The same applies one level down, and it is stated as an invariant rather than a
+blocklist because the indirect routes do not enumerate - a class, an inline
+style, a bare element selector, a rule on a container, an inherited attribute.
+Patching them one at a time is an infinite ladder, so: `stroke-width` may appear
+ONLY as an attribute on the element it applies to, and a <path> or <rect> may not
+carry a `style` or a `class` at all. Stroke width IS apparent volume - a ribbon
+with style="stroke-width:30" renders 30px wider than the fill it is measured by,
+and a hairline under `svg path { stroke-width: 40px }` is a band. Properties go
+on the element, so what renders is what is measured.
 
 Declining to certify is the honest answer in both cases, and it costs nothing: no
 shipped sankey uses any of them.
@@ -96,6 +100,10 @@ NUMBER = r"-?\d+(?:\.\d+)?"
 PATH_RE = re.compile(r"<path\b(?P<attrs>[^>]*)>", re.IGNORECASE)
 # Geometry whose rendered size must be readable from its own attributes alone.
 STYLED_GEOMETRY_RE = re.compile(r"<(?P<tag>path|rect)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
+# The two places stroke-width can reach geometry without appearing on it.
+STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>(?P<css>.*?)</style>", re.IGNORECASE | re.DOTALL)
+CONTAINER_RE = re.compile(r"<(?P<tag>svg|g)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
+STROKE_WIDTH_RE = re.compile(r"\bstroke-width\b", re.IGNORECASE)
 NUMBER_RE = re.compile(NUMBER)
 COMMAND_RE = re.compile(r"[A-Za-z]")
 # The canonical ribbon: a move, a cubic down one edge, a straight end cap, a
@@ -358,6 +366,30 @@ def check(path: Path) -> list[str]:
                 f"attributes this checker reads — and stroke width is apparent volume. "
                 f"Put sankey geometry properties in attributes so what renders is what "
                 f"is measured"
+            )
+    # And the same principle stated as an invariant rather than a blocklist,
+    # because the indirect routes do not enumerate: a class, a bare element
+    # selector, a rule on a container, an inherited attribute, a media query.
+    # Patching them one at a time is an infinite ladder. So `stroke-width` may
+    # appear ONLY as an attribute on the element it applies to. Declared in a
+    # stylesheet or on an <svg>/<g> ancestor it reaches geometry this checker
+    # measures without appearing anywhere it reads, and stroke width is
+    # apparent volume.
+    for block in STYLE_BLOCK_RE.finditer(source):
+        hit = STROKE_WIDTH_RE.search(block.group("css"))
+        if hit:
+            findings.append(
+                f"{name}:{line_of(source, block.start('css') + hit.start())}: a stylesheet "
+                f"rule sets stroke-width, which reaches ribbons and node bars without "
+                f"appearing on them — and stroke width is apparent volume. Set it as an "
+                f"attribute on the element itself"
+            )
+    for m in CONTAINER_RE.finditer(source):
+        if STROKE_WIDTH_RE.search(m.group("attrs")):
+            findings.append(
+                f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> sets "
+                f"stroke-width, which every descendant inherits — including ribbons this "
+                f"checker measures by their fill. Set it per element instead"
             )
     if findings:
         return findings

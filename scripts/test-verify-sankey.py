@@ -318,6 +318,29 @@ def main() -> int:
             "a ribbon widened past its fill by an inline style",
         )
 
+        # 8h. The indirect routes do not enumerate — a bare element selector
+        #     needs no class attribute, and an ancestor's stroke-width is simply
+        #     inherited. Both reach geometry without appearing on it, so the
+        #     rule is stated as an invariant: stroke-width lives on the element
+        #     or nowhere.
+        selector = source.replace(
+            anchor,
+            '      <path d="M 520,176 L 752,88" fill="none" stroke="#2d3142" '
+            'stroke-width="1" stroke-dasharray="4 3"/>\n' + anchor, 1
+        ).replace("<style>", "<style>\n    svg path { stroke-width: 40px; }", 1)
+        case(
+            failures, directory, "css-selector", selector, source,
+            "a stylesheet rule sets stroke-width",
+            "a hairline widened by a bare element selector",
+        )
+
+        case(
+            failures, directory, "css-inherit",
+            source.replace('<svg viewBox="0 0 1000 500"', '<svg stroke-width="40" viewBox="0 0 1000 500"', 1),
+            source, "every descendant inherits",
+            "stroke-width inherited from the svg element",
+        )
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.
