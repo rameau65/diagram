@@ -391,6 +391,27 @@ def check(path: Path) -> list[str]:
                 f"stroke-width, which every descendant inherits — including ribbons this "
                 f"checker measures by their fill. Set it per element instead"
             )
+    # Which leaves the direct route: a stroke-width attribute is legitimate — the
+    # ribbons carry a 0.75px paper hairline — but a fat one paints outside the
+    # fill this checker measures, so a 30px stroke renders a ribbon 30px wider
+    # than the volume it is credited with. A separator is a hairline; anything
+    # thicker is being used as width, and width is the encoding.
+    for m in STYLED_GEOMETRY_RE.finditer(source):
+        raw = dict(ATTR_RE.findall(m.group("attrs"))).get("stroke-width")
+        if raw is None:
+            continue
+        try:
+            width = float(raw)
+        except ValueError:
+            width = float("inf")
+        if width > NON_VOLUME_MAX_STROKE:
+            findings.append(
+                f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> has "
+                f"stroke-width={raw}, which paints {width:g}px outside the fill this "
+                f"checker measures — the shape renders wider than the volume it is "
+                f"credited with. A separator is a hairline; keep it at or under "
+                f"{NON_VOLUME_MAX_STROKE:g}px"
+            )
     if findings:
         return findings
 

@@ -247,21 +247,25 @@ def main() -> int:
         # case. "Unfilled" alone is not enough: a fill="none" path with a fat
         # stroke renders as a band a reader reads as volume, and would skip
         # every check below. Width cap and dash pattern are both load-bearing.
-        for name, frag, why in (
+        # Two routes reject these, and each case expects the one that fires. The
+        # width cap catches the fat pair first and diagnoses them more directly;
+        # the undashed hairline is thin enough to reach the exemption, which
+        # turns it down for want of a dash pattern.
+        for name, frag, expect, why in (
             ("fat-stroke",
              '<path d="M 520,176 L 752,88" fill="none" stroke="#2d3142" stroke-width="40"/>',
-             "an unfilled path drawn as a 40px band"),
+             "paints", "an unfilled path drawn as a 40px band"),
             ("fat-dashed",
              '<path d="M 520,176 L 752,88" fill="none" stroke="#2d3142" stroke-width="40" stroke-dasharray="4 3"/>',
-             "a dashed unfilled path too wide to be a hairline"),
+             "paints", "a dashed unfilled path too wide to be a hairline"),
             ("undashed",
              '<path d="M 520,176 L 752,88" fill="none" stroke="#2d3142" stroke-width="1"/>',
-             "an unfilled hairline with no dash pattern"),
+             "neither a readable ribbon", "an unfilled hairline with no dash pattern"),
         ):
             case(
                 failures, directory, name,
                 source.replace(anchor, "      " + frag + "\n" + anchor, 1),
-                source, "neither a readable ribbon", why,
+                source, expect, why,
             )
 
         # 8e. Blank a node's printed value. Its drawn height is then compared
@@ -339,6 +343,20 @@ def main() -> int:
             source.replace('<svg viewBox="0 0 1000 500"', '<svg stroke-width="40" viewBox="0 0 1000 500"', 1),
             source, "every descendant inherits",
             "stroke-width inherited from the svg element",
+        )
+
+        # 8i. The direct route, and the last of this class: a stroke-width
+        #     attribute is legitimate — the ribbons carry a 0.75px paper
+        #     hairline — but a fat one paints outside the fill this checker
+        #     measures, so the shape renders wider than the volume it is
+        #     credited with.
+        case(
+            failures, directory, "fat-attr",
+            source.replace(
+                'fill="rgba(235,108,54,0.16)" stroke="#f5f5f5" stroke-width="0.75"',
+                'fill="rgba(235,108,54,0.16)" stroke="#f5f5f5" stroke-width="30"', 1),
+            source, "paints",
+            "a ribbon with a fat stroke-width attribute",
         )
 
         # 9. Both polarities of the cross-variant check. --all reads the asset
