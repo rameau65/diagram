@@ -445,6 +445,49 @@ def main() -> int:
                 "paints no fill", f"a ribbon made invisible by {name.split('-', 1)[1]}",
             )
 
+        # 8o. Malformed attribute values must become findings, never tracebacks.
+        #     A crash is the worst outcome available to a required gate: CI goes
+        #     red with a stack trace that says nothing about the diagram, and the
+        #     contributor cannot tell whether their file is wrong or the tool is.
+        #     This case fuzzes the values that reach a numeric conversion, and
+        #     asserts on the ABSENCE of a traceback rather than on any one
+        #     message — a new parse added later is covered without being named.
+        malformed = (
+            ('fill="rgba(235,108,54,zz)"', "a non-numeric rgba alpha"),
+            ('stroke-width="abc"', "a non-numeric stroke-width"),
+            ('stroke-width="1.2.3"', "a malformed stroke-width"),
+            ('stroke-width=""', "an empty stroke-width"),
+        )
+        # SUBSTITUTE the value; do not prepend a second copy of the attribute.
+        # ATTR_RE builds a dict, so a later duplicate wins and the fixture then
+        # tests the valid value while appearing to test the malformed one.
+        anchor_fill = 'fill="rgba(235,108,54,0.16)" stroke="#f5f5f5" stroke-width="0.75"'
+        for attr, why in malformed:
+            key = attr.split("=", 1)[0]
+            original = next(a for a in anchor_fill.split() if a.startswith(key + "="))
+            fixture = source.replace(anchor_fill, anchor_fill.replace(original, attr), 1)
+            if fixture == source:
+                failures.append(f"could not build the {why} fixture (anchor moved)")
+                continue
+            code, output = run(write(directory, "fuzz.html", fixture))
+            if "Traceback" in output:
+                failures.append(f"{why} crashed the checker instead of reporting: {output.strip()[:200]}")
+            elif code == 0:
+                failures.append(f"{why} was accepted silently")
+            else:
+                print(f"OK: {why} is reported, not crashed")
+
+        for attr, why in (('fill-opacity="abc"', "a non-numeric fill-opacity"),
+                          ('fill-opacity="1.2.3"', "a malformed fill-opacity")):
+            fixture = source.replace(anchor_fill, attr + " " + anchor_fill, 1)
+            code, output = run(write(directory, "fuzz2.html", fixture))
+            if "Traceback" in output:
+                failures.append(f"{why} crashed the checker: {output.strip()[:200]}")
+            elif code == 0:
+                failures.append(f"{why} was accepted silently")
+            else:
+                print(f"OK: {why} is reported, not crashed")
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.

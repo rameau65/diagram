@@ -104,8 +104,11 @@ STYLED_GEOMETRY_RE = re.compile(r"<(?P<tag>path|rect)\b(?P<attrs>[^>]*)>", re.IG
 STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>(?P<css>.*?)</style>", re.IGNORECASE | re.DOTALL)
 CONTAINER_RE = re.compile(r"<(?P<tag>svg|g)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
 STROKE_WIDTH_RE = re.compile(r"\bstroke-width\b", re.IGNORECASE)
-# rgba(r,g,b,0) paints nothing, and neither does a zero fill-opacity.
-RGBA_ALPHA_RE = re.compile(r"rgba?\([^)]*,\s*([\d.]+)\s*\)", re.IGNORECASE)
+# rgba(r,g,b,0) paints nothing, and neither does a zero fill-opacity. Capture the
+# WHOLE argument list rather than "the last number": grabbing the last component
+# reads the blue channel of rgb(0,0,0) as a zero alpha and calls plain black
+# invisible. The component count is what distinguishes the two forms.
+RGB_FUNC_RE = re.compile(r"^rgba?\(\s*(?P<args>[^)]*)\)$", re.IGNORECASE)
 # The SVG number grammar, not the subset this file happens to use. ".75", "+1"
 # and "1.5e-1" are all legal and all mean 0.75, 1 and 0.15 - writing a regex
 # around the forms in the shipped example rejects a contributor who writes the
@@ -268,22 +271,41 @@ def stroke_width_px(attrs: dict) -> tuple[float | None, str | None]:
     return float(parsed.group("number")) * PX_PER_UNIT[unit], None
 
 
-def paints_a_fill(attrs: dict) -> bool:
-    """Whether a shape actually paints its interior.
+def paints_a_fill(attrs: dict) -> tuple[bool | None, str | None]:
+    """Whether a shape paints its interior, or a reason that cannot be decided.
 
     A ribbon carries its volume in its FILL, so a canonical ribbon that paints
     no fill occupies the arithmetic without occupying the page: conservation
     still balances, every width is still correct, and the reader sees a gap
     where the flow should be. Absent fill is SVG's default black, which paints.
+
+    Returns a reason rather than raising. A malformed value is a defect in the
+    diagram and belongs in the findings list; letting it escape as a ValueError
+    turns a CI diagnosis into a traceback, which tells the contributor nothing
+    about what is wrong with their file.
     """
     fill = attrs.get("fill", "").strip().lower()
     if fill in {"none", "transparent"}:
-        return False
-    alpha = RGBA_ALPHA_RE.match(fill)
-    if alpha and float(alpha.group(1)) == 0:
-        return False
-    opacity = attrs.get("fill-opacity", "").strip()
-    return not (opacity and float(opacity or 1) == 0)
+        return False, None
+    func = RGB_FUNC_RE.match(fill)
+    if func:
+        args = [a.strip() for a in func.group("args").split(",")]
+        if len(args) == 4:
+            try:
+                if float(args[3]) == 0:
+                    return False, None
+            except ValueError:
+                return None, f"fill={attrs['fill']!r} has an alpha this checker cannot read"
+        elif len(args) != 3:
+            return None, f"fill={attrs['fill']!r} has {len(args)} components, not 3 or 4"
+    raw = attrs.get("fill-opacity", "").strip()
+    if raw:
+        try:
+            if float(raw) == 0:
+                return False, None
+        except ValueError:
+            return None, f"fill-opacity={raw!r} is not a number"
+    return True, None
 
 
 def is_non_volume_path(attrs: dict) -> bool:
@@ -333,7 +355,15 @@ def parse_ribbons(source: str, findings: list[str], name: str) -> list[Ribbon]:
         commands = [c.upper() for c in COMMAND_RE.findall(d)]
         nums = [float(v) for v in NUMBER_RE.findall(d)]
         if commands == RIBBON_COMMANDS and len(nums) == RIBBON_COORDS:
-            if not paints_a_fill(attrs):
+            paints, why = paints_a_fill(attrs)
+            if why:
+                findings.append(
+                    f"{name}:{line_of(source, m.start())}: ribbon {why} — this checker "
+                    f"cannot tell whether it renders, and an invisible ribbon still "
+                    f"counts in every conservation sum"
+                )
+                continue
+            if not paints:
                 findings.append(
                     f"{name}:{line_of(source, m.start())}: ribbon paints no fill "
                     f"(fill={attrs.get('fill', '(absent)')!r}) — it would still be "
