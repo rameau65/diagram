@@ -359,6 +359,20 @@ def main() -> int:
             "a ribbon with a fat stroke-width attribute",
         )
 
+        # 8j. The other polarity, and the one that matters most: a gate that
+        #     rejects valid work is worse than one that misses a contrived
+        #     evasion, because it blocks real contributors. Both of these are
+        #     legal SVG and both were rejected by an earlier round of hardening.
+        units = source.replace('stroke-width="0.75"', 'stroke-width="0.75px"')
+        if units == source:
+            failures.append("could not build the unit-bearing fixture (anchor moved)")
+        else:
+            code, output = run(write(directory, "units.html", units))
+            if code != 0:
+                failures.append(f"a unit-bearing stroke-width was rejected: {output.strip()}")
+            else:
+                print("OK: a unit-bearing stroke-width is accepted")
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.

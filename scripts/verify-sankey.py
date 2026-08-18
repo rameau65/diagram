@@ -104,6 +104,9 @@ STYLED_GEOMETRY_RE = re.compile(r"<(?P<tag>path|rect)\b(?P<attrs>[^>]*)>", re.IG
 STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>(?P<css>.*?)</style>", re.IGNORECASE | re.DOTALL)
 CONTAINER_RE = re.compile(r"<(?P<tag>svg|g)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
 STROKE_WIDTH_RE = re.compile(r"\bstroke-width\b", re.IGNORECASE)
+# CSS lengths carry units: "0.75", "0.75px" and "0.5pt" are all valid SVG, and
+# treating a unit suffix as unreadable rejects a perfectly good diagram.
+LEADING_NUMBER_RE = re.compile(r"^(-?\d+(?:\.\d+)?)\s*[a-z%]*$", re.IGNORECASE)
 NUMBER_RE = re.compile(NUMBER)
 COMMAND_RE = re.compile(r"[A-Za-z]")
 # The canonical ribbon: a move, a cubic down one edge, a straight end cap, a
@@ -131,7 +134,7 @@ VALUE_RE = re.compile(r"^(?P<num>\d[\d,]*(?:\.\d+)?)(?![\d,.])")
 # 16x10 and the two background rects are the full viewBox, so both fall out on
 # width and on the band test.
 BAR_MIN_W, BAR_MAX_W = 5.0, 14.0
-BAR_MIN_H = 8.0
+BAR_MIN_H = 2.0   # a small flow is still a node; swatches fall out on width and band
 BAND_TOP, BAND_BOTTOM = 30.0, 440.0
 COLUMN_EPS = 1.5      # x values this close are the same column
 EDGE_EPS = 2.0        # a ribbon end this close to a bar edge is attached to it
@@ -400,10 +403,15 @@ def check(path: Path) -> list[str]:
         raw = dict(ATTR_RE.findall(m.group("attrs"))).get("stroke-width")
         if raw is None:
             continue
-        try:
-            width = float(raw)
-        except ValueError:
-            width = float("inf")
+        number = LEADING_NUMBER_RE.match(raw.strip())
+        if not number:
+            findings.append(
+                f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> has "
+                f"stroke-width={raw!r}, which is not a length this checker can read — "
+                f"and an unread stroke width is an unknown amount of apparent volume"
+            )
+            continue
+        width = float(number.group(1))
         if width > NON_VOLUME_MAX_STROKE:
             findings.append(
                 f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> has "
