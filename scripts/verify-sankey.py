@@ -86,7 +86,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSET_DIR = ROOT / "skills/diagram-design/assets"
 
 NUMBER = r"-?\d+(?:\.\d+)?"
-PATH_RE = re.compile(r"<path\b[^>]*\bd=\"(?P<d>[^\"]*)\"", re.IGNORECASE)
+PATH_RE = re.compile(r"<path\b(?P<attrs>[^>]*)>", re.IGNORECASE)
 NUMBER_RE = re.compile(NUMBER)
 COMMAND_RE = re.compile(r"[A-Za-z]")
 # The canonical ribbon: a move, a cubic down one edge, a straight end cap, a
@@ -209,6 +209,16 @@ class Ribbon:
         return (self.x0 + self.x1) / 2
 
 
+def contained(top: float, bottom: float, bar: Bar) -> bool:
+    """Both edges of a ribbon end inside the bar it attaches to.
+
+    Testing only the top edge lets a ribbon start just above the bar's foot and
+    run far past it while still counting as attached, which credits the volume
+    to the wrong node.
+    """
+    return bar.y - EDGE_EPS <= top and bottom <= bar.bottom + EDGE_EPS
+
+
 def parse_bars(source: str) -> list[Bar]:
     bars: list[Bar] = []
     for m in RECT_RE.finditer(source):
@@ -224,17 +234,25 @@ def parse_bars(source: str) -> list[Bar]:
 def parse_ribbons(source: str, findings: list[str], name: str) -> list[Ribbon]:
     ribbons: list[Ribbon] = []
     for m in PATH_RE.finditer(source):
-        d = m.group("d")
+        attrs = dict(ATTR_RE.findall(m.group("attrs")))
+        d = attrs.get("d", "")
         commands = [c.upper() for c in COMMAND_RE.findall(d)]
         nums = [float(v) for v in NUMBER_RE.findall(d)]
         if commands == RIBBON_COMMANDS and len(nums) == RIBBON_COORDS:
             ribbons.append(Ribbon(nums, m.start()))
             continue
+        # An unfilled path encloses no area, so it cannot be claiming a volume:
+        # that is the dashed non-volume relationship the reference permits, and
+        # rejecting it would make this gate forbid a feature the type documents.
+        # It stays out of the conservation arithmetic either way.
+        if attrs.get("fill", "").strip().lower() == "none":
+            continue
         findings.append(
-            f"{name}:{line_of(source, m.start())}: <path> is not a readable ribbon "
+            f"{name}:{line_of(source, m.start())}: <path> is neither a readable ribbon "
             f"(expected M/C/L/C/Z with {RIBBON_COORDS} coordinates; found "
-            f"{'/'.join(commands) or 'none'} with {len(nums)}) — this checker cannot "
-            f"confirm its width is conserved, so it must not ship unexamined"
+            f"{'/'.join(commands) or 'none'} with {len(nums)}) nor an unfilled path — "
+            f"this checker cannot confirm its width is conserved, so it must not ship "
+            f"unexamined. A non-volume relationship takes fill=\"none\""
         )
     return ribbons
 
@@ -363,10 +381,10 @@ def check(path: Path) -> list[str]:
     for r in ribbons:
         ends = {"leaves": False, "arrives": False}
         for bar in bars:
-            if abs(r.x0 - bar.right) <= EDGE_EPS and bar.y - EDGE_EPS <= r.y0t <= bar.bottom + EDGE_EPS:
+            if abs(r.x0 - bar.right) <= EDGE_EPS and contained(r.y0t, r.y0b, bar):
                 bar.outflow += r.source_h
                 ends["leaves"] = True
-            if abs(r.x1 - bar.x) <= EDGE_EPS and bar.y - EDGE_EPS <= r.y1t <= bar.bottom + EDGE_EPS:
+            if abs(r.x1 - bar.x) <= EDGE_EPS and contained(r.y1t, r.y1b, bar):
                 bar.inflow += r.target_h
                 ends["arrives"] = True
         loose = [side for side, hit in ends.items() if not hit]
@@ -416,6 +434,14 @@ def check(path: Path) -> list[str]:
                 )
 
     # 4. One scale, printed value to drawn height.
+    for bar in bars:
+        if not bar.value:
+            findings.append(
+                f"{name}:{line_of(source, bar.offset)}: node bar at "
+                f"{bar.x:g},{bar.y:g} has no readable value beside it — its drawn "
+                f"height is then compared against nothing, and the fidelity check "
+                f"below silently shrinks to the bars that do parse"
+            )
     scaled = [(bar, bar.h / bar.value) for bar in bars if bar.value]
     if len(scaled) >= 3:
         reference = sorted(s for _, s in scaled)[len(scaled) // 2]   # median

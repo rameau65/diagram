@@ -166,7 +166,7 @@ def main() -> int:
                 'M 520,334 C 636,334 636,326 752,326 L 752,404 C 636,404 636,412 520,412 Z',
                 'M 520,334 L 752,326 L 752,404 L 520,412 Z',
             ),
-            source, "not a readable ribbon",
+            source, "neither a readable ribbon",
             "a path the checker cannot parse as a ribbon",
         )
 
@@ -215,6 +215,54 @@ def main() -> int:
                 source, "without changing the coordinates this checker reads",
                 f"a ribbon moved by {'a transform' if name == 'transformed' else 'a clip path'}",
             )
+
+        # 8d. The reference permits one dashed, unfilled path for a relationship
+        #     that is not a volume. An unfilled path encloses no area, so it
+        #     cannot be claiming one — the checker must ALLOW it, or this gate
+        #     forbids a feature the type documents. Both polarities: the unfilled
+        #     path passes, the same shape with a fill is still reported.
+        anchor = "      <!-- ─── RIBBON ANNOTATION"
+        dashed = source.replace(
+            anchor,
+            '      <path d="M 520,176 L 752,88" fill="none" stroke="#2d3142" '
+            'stroke-width="1" stroke-dasharray="4 3"/>\n' + anchor, 1)
+        if dashed == source:
+            failures.append("could not build the dashed-relationship fixture (anchor moved)")
+        else:
+            code, output = run(write(directory, "dashed.html", dashed))
+            if code != 0:
+                failures.append(f"the documented dashed non-volume path was rejected: {output.strip()}")
+            else:
+                print("OK: a dashed unfilled path is allowed, as the reference promises")
+
+        case(
+            failures, directory, "filled-garbage",
+            source.replace(anchor,
+                '      <path d="M 520,176 L 752,88 Z" fill="rgba(45,49,66,0.13)"/>\n' + anchor, 1),
+            source, "neither a readable ribbon",
+            "a filled path that is not a readable ribbon",
+        )
+
+        # 8e. Blank a node's printed value. Its drawn height is then compared
+        #     against nothing, and the fidelity check quietly shrinks its sample
+        #     rather than failing — which is how a label-format change once
+        #     stopped every value from parsing without a single test noticing.
+        case(
+            failures, directory, "novalue",
+            source.replace(">8,160 · 68%<", ">total<", 1),
+            source, "no readable value beside it",
+            "a node bar whose printed value cannot be read",
+        )
+
+        # 8f. Run a ribbon end past the bottom of the bar it attaches to. Its top
+        #     edge is still inside, so a top-edge-only test counts it as attached
+        #     and credits the volume to the wrong node.
+        case(
+            failures, directory, "overrun",
+            source.replace("C 636,326 636,318 520,318 Z", "C 636,420 636,412 520,412 Z", 1),
+            source, "touches nothing",
+            "a ribbon end overrunning the bar it attaches to",
+        )
 
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
