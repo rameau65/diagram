@@ -540,6 +540,31 @@ def main() -> int:
             else:
                 print(f"OK: stroke-dasharray={dash!r} reads as {'dashed' if dashed else 'solid'}")
 
+        # 8r. Fill reaching a ribbon indirectly. A ribbon with no fill of its
+        #     own inherits from an <svg>/<g> ancestor or picks up a stylesheet
+        #     rule, and renders invisibly while every coordinate stays correct —
+        #     the same two routes closed for stroke-width one review earlier, so
+        #     the guard is now the property SET rather than the one property.
+        stripped = source.replace(
+            'fill="rgba(235,108,54,0.16)" stroke="#f5f5f5" stroke-width="0.75"',
+            'stroke="#f5f5f5" stroke-width="0.75"', 1)
+        if stripped == source:
+            failures.append("could not build the inherited-fill fixture (anchor moved)")
+        else:
+            case(
+                failures, directory, "inherit-svg",
+                stripped.replace('<svg viewBox="0 0 1000 500"',
+                                 '<svg fill="none" viewBox="0 0 1000 500"', 1),
+                source, "every descendant inherits",
+                "a ribbon whose fill is inherited from the svg element",
+            )
+            case(
+                failures, directory, "inherit-css",
+                stripped.replace("<style>", "<style>\n    svg path { fill: none; }", 1),
+                source, "a stylesheet rule sets fill",
+                "a ribbon whose fill comes from a stylesheet rule",
+            )
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.

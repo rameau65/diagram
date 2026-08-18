@@ -103,7 +103,12 @@ STYLED_GEOMETRY_RE = re.compile(r"<(?P<tag>path|rect)\b(?P<attrs>[^>]*)>", re.IG
 # The two places stroke-width can reach geometry without appearing on it.
 STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>(?P<css>.*?)</style>", re.IGNORECASE | re.DOTALL)
 CONTAINER_RE = re.compile(r"<(?P<tag>svg|g)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
-STROKE_WIDTH_RE = re.compile(r"\bstroke-width\b", re.IGNORECASE)
+# Properties that decide whether a shape renders, and how wide. Any of them can
+# reach a ribbon from a stylesheet or an ancestor without appearing on the ribbon
+# itself - stroke-width was closed that way already, and fill arrived by exactly
+# the same two routes one review later. So the rule is the property set, not the
+# property: none of these may be declared anywhere this checker cannot read them.
+INDIRECT_PAINT_PROPS = ("stroke-width", "fill", "fill-opacity", "opacity")
 # Alpha can be written five ways and this file got it wrong three times by
 # pattern-matching whichever one was in front of it. So: parse the colour's
 # STRUCTURE. Legacy rgba(r, g, b, a); modern rgb(r g b / a) with any function
@@ -545,21 +550,25 @@ def check(path: Path) -> list[str]:
     # measures without appearing anywhere it reads, and stroke width is
     # apparent volume.
     for block in STYLE_BLOCK_RE.finditer(source):
-        hit = STROKE_WIDTH_RE.search(block.group("css"))
-        if hit:
-            findings.append(
-                f"{name}:{line_of(source, block.start('css') + hit.start())}: a stylesheet "
-                f"rule sets stroke-width, which reaches ribbons and node bars without "
-                f"appearing on them — and stroke width is apparent volume. Set it as an "
-                f"attribute on the element itself"
-            )
+        for prop in INDIRECT_PAINT_PROPS:
+            hit = re.search(rf"(?<![\w-]){re.escape(prop)}\s*:", block.group("css"), re.IGNORECASE)
+            if hit:
+                findings.append(
+                    f"{name}:{line_of(source, block.start('css') + hit.start())}: a "
+                    f"stylesheet rule sets {prop}, which reaches ribbons and node bars "
+                    f"without appearing on them. Whether a shape renders, and how wide, "
+                    f"has to be readable from the shape itself"
+                )
     for m in CONTAINER_RE.finditer(source):
-        if STROKE_WIDTH_RE.search(m.group("attrs")):
-            findings.append(
-                f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> sets "
-                f"stroke-width, which every descendant inherits — including ribbons this "
-                f"checker measures by their fill. Set it per element instead"
-            )
+        attrs = dict(ATTR_RE.findall(m.group("attrs")))
+        for prop in INDIRECT_PAINT_PROPS:
+            if prop in attrs:
+                findings.append(
+                    f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> sets "
+                    f"{prop}={attrs[prop]!r}, which every descendant inherits — including "
+                    f"ribbons this checker measures by their fill. A ribbon with no fill "
+                    f"of its own would render whatever this says. Set it per element"
+                )
     # Which leaves the direct route: a stroke-width attribute is legitimate — the
     # ribbons carry a 0.75px paper hairline — but a fat one paints outside the
     # fill this checker measures, so a 30px stroke renders a ribbon 30px wider
