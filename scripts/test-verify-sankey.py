@@ -408,6 +408,26 @@ def main() -> int:
                 verb = "accepted" if should_pass else "reported as uncomparable"
                 print(f"OK: stroke-width={value!r} is {verb}")
 
+        # 8m. Two regressions from the previous round, both caught by review.
+        #     The documented dashed relationship written with a unit was
+        #     rejected, because stroke width was parsed in two places and the
+        #     fix landed on one of them. And lowering the node-height floor so
+        #     small flows are visible broke value binding: with bars closer
+        #     together than a label block is tall, nearest-above hands a value
+        #     to the node below its owner.
+        dashed_units = source.replace(
+            anchor,
+            '      <path d="M 520,176 L 752,88" fill="none" stroke="#2d3142" '
+            'stroke-width="0.75px" stroke-dasharray="4 3"/>\n' + anchor, 1)
+        if dashed_units == source:
+            failures.append("could not build the unit-bearing dashed fixture (anchor moved)")
+        else:
+            code, output = run(write(directory, "dash-units.html", dashed_units))
+            if code != 0:
+                failures.append(f"a dashed relationship with a unit-bearing width was rejected: {output.strip()}")
+            else:
+                print("OK: a dashed relationship written 0.75px is accepted")
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.

@@ -157,6 +157,7 @@ COLUMN_TOL = 1.0         # px, stage against stage
 SCALE_TOL = 4.0          # %, relative, drawn height vs printed value
 CONTROL_TOL = 0.5        # px, a Bezier control against where it must sit
 NON_VOLUME_MAX_STROKE = 2.0  # px, the widest a non-ribbon line may be drawn
+VALUE_BASELINE_DY = 26.0     # px below a bar's top, where the reference puts the value line
 
 # Constructs that decouple what renders from what the markup literally says. A
 # checker that reads coordinates cannot reason about any of them, so a file
@@ -243,6 +244,28 @@ class Ribbon:
         return (self.x0 + self.x1) / 2
 
 
+def stroke_width_px(attrs: dict) -> tuple[float | None, str | None]:
+    """Stroke width in px, or a reason it cannot be read.
+
+    The ONE place stroke width is parsed. There were briefly two, and a fix for
+    unit-bearing lengths landed on only one of them - so the width cap accepted
+    "0.75px" while the non-volume exemption right beside it did not.
+    """
+    raw = attrs.get("stroke-width")
+    if raw is None:
+        return 1.0, None                      # SVG's initial value
+    parsed = LENGTH_RE.match(raw.strip())
+    if not parsed:
+        return None, f"stroke-width={raw!r} is not a length this checker can read"
+    unit = parsed.group("unit").lower()
+    if unit not in PX_PER_UNIT:
+        return None, (
+            f"stroke-width={raw!r} carries {unit!r}, which resolves against a font or "
+            f"viewport this checker never sees"
+        )
+    return float(parsed.group("number")) * PX_PER_UNIT[unit], None
+
+
 def is_non_volume_path(attrs: dict) -> bool:
     """The one non-ribbon path the reference permits: dashed, hairline, unfilled.
 
@@ -256,11 +279,8 @@ def is_non_volume_path(attrs: dict) -> bool:
         return False
     if not attrs.get("stroke-dasharray", "").strip():
         return False
-    try:
-        width = float(attrs.get("stroke-width", "1"))
-    except ValueError:
-        return False
-    return width <= NON_VOLUME_MAX_STROKE
+    width, _ = stroke_width_px(attrs)
+    return width is not None and width <= NON_VOLUME_MAX_STROKE
 
 
 def contained(top: float, bottom: float, bar: Bar) -> bool:
@@ -328,17 +348,18 @@ def attach_values(source: str, bars: list[Bar]) -> None:
         hit = VALUE_RE.match(body)
         if not hit:
             continue
-        # Label windows overlap whenever a node is shorter than the window, so
-        # take the NEAREST bar above the baseline rather than the first one in
-        # document order - otherwise which node owns a value depends on the
-        # order the bars happen to be written in.
+        # Bind by the offset the reference specifies (value line at the bar's
+        # top + 26) rather than by proximity. Nearest-above looks right until a
+        # node is shorter than its own label block: then the value belonging to
+        # the bar ABOVE sits below the next bar's top, and proximity hands it to
+        # the wrong node - silently, since both then look internally consistent.
         candidates = [
             bar for bar in bars
             if bar.right + 2 <= x <= bar.right + 60 and bar.y <= y <= bar.y + 48
         ]
         if not candidates:
             continue
-        host = min(candidates, key=lambda bar: y - bar.y)
+        host = min(candidates, key=lambda bar: abs((y - bar.y) - VALUE_BASELINE_DY))
         # Record EVERY value-shaped line in the block, not just the first. Taking
         # the first and moving on lets a second, contradictory number sit in the
         # same block: the checker validates the one it read, and the reader is
@@ -418,34 +439,22 @@ def check(path: Path) -> list[str]:
     # than the volume it is credited with. A separator is a hairline; anything
     # thicker is being used as width, and width is the encoding.
     for m in STYLED_GEOMETRY_RE.finditer(source):
-        raw = dict(ATTR_RE.findall(m.group("attrs"))).get("stroke-width")
-        if raw is None:
+        attrs = dict(ATTR_RE.findall(m.group("attrs")))
+        if "stroke-width" not in attrs:
             continue
-        parsed = LENGTH_RE.match(raw.strip())
-        if not parsed:
+        width, why = stroke_width_px(attrs)
+        if why:
             findings.append(
-                f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> has "
-                f"stroke-width={raw!r}, which is not a length this checker can read — "
+                f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> {why} — "
                 f"and an unread stroke width is an unknown amount of apparent volume"
             )
-            continue
-        unit = parsed.group("unit").lower()
-        if unit not in PX_PER_UNIT:
+        elif width is not None and width > NON_VOLUME_MAX_STROKE:
             findings.append(
                 f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> has "
-                f"stroke-width={raw!r}, and {unit!r} resolves against a font or viewport "
-                f"this checker never sees — so it cannot tell whether that is a hairline "
-                f"or a band. Use an absolute length"
-            )
-            continue
-        width = float(parsed.group("number")) * PX_PER_UNIT[unit]
-        if width > NON_VOLUME_MAX_STROKE:
-            findings.append(
-                f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> has "
-                f"stroke-width={raw}, which paints {width:g}px outside the fill this "
-                f"checker measures — the shape renders wider than the volume it is "
-                f"credited with. A separator is a hairline; keep it at or under "
-                f"{NON_VOLUME_MAX_STROKE:g}px"
+                f"stroke-width={attrs['stroke-width']!r} = {width:g}px, which paints "
+                f"outside the fill this checker measures — the shape renders wider than "
+                f"the volume it is credited with. A separator is a hairline; keep it at "
+                f"or under {NON_VOLUME_MAX_STROKE:g}px"
             )
     if findings:
         return findings
