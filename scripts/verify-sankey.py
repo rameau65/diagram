@@ -180,12 +180,13 @@ def plain(body: str) -> str:
 
 
 class Bar:
-    __slots__ = ("x", "y", "w", "h", "offset", "value", "label", "inflow", "outflow")
+    __slots__ = ("x", "y", "w", "h", "offset", "value", "label", "values", "inflow", "outflow")
 
     def __init__(self, x: float, y: float, w: float, h: float, offset: int) -> None:
         self.x, self.y, self.w, self.h, self.offset = x, y, w, h, offset
         self.value: float | None = None
         self.label = ""
+        self.values: list[tuple[float, str]] = []
         self.inflow = 0.0
         self.outflow = 0.0
 
@@ -326,8 +327,13 @@ def attach_values(source: str, bars: list[Bar]) -> None:
         if not candidates:
             continue
         host = min(candidates, key=lambda bar: y - bar.y)
+        # Record EVERY value-shaped line in the block, not just the first. Taking
+        # the first and moving on lets a second, contradictory number sit in the
+        # same block: the checker validates the one it read, and the reader is
+        # shown the one it ignored.
+        host.values.append((float(hit.group("num").replace(",", "")), body))
         if host.value is None:
-            host.value = float(hit.group("num").replace(",", ""))
+            host.value = host.values[0][0]
             host.label = body
 
 
@@ -545,6 +551,15 @@ def check(path: Path) -> list[str]:
                 )
 
     # 4. One scale, printed value to drawn height.
+    for bar in bars:
+        if len(bar.values) > 1:
+            shown = " and ".join(repr(text) for _, text in bar.values[:3])
+            findings.append(
+                f"{name}:{line_of(source, bar.offset)}: node bar at {bar.x:g},{bar.y:g} "
+                f"has more than one value printed beside it — {shown}. Only one can be "
+                f"the height this bar draws, and a reader has no way to tell which. A "
+                f"sublabel opens with an em dash so it is not read as a second value"
+            )
     for bar in bars:
         if not bar.value:
             findings.append(

@@ -373,6 +373,20 @@ def main() -> int:
             else:
                 print("OK: a unit-bearing stroke-width is accepted")
 
+        # 8k. Two value lines in one node block. The bar can only draw one of
+        #     them, so the other is a number the reader may take as the node's
+        #     own — and binding the first and moving on validates the one the
+        #     reader might not be looking at. Found by auditing the binding
+        #     rather than by a failing render.
+        real = next(l for l in source.splitlines() if "<text" in l and "8,160" in l)
+        dupe = real.replace("8,160", "2,000").replace("68%", "17%").replace('y="226"', 'y="238"')
+        case(
+            failures, directory, "two-values",
+            source.replace(real, real + "\n" + dupe, 1),
+            source, "more than one value printed",
+            "a node with two value lines in its block",
+        )
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.
