@@ -387,6 +387,27 @@ def main() -> int:
             "a node with two value lines in its block",
         )
 
+        # 8l. The SVG number grammar, both polarities. ".75" is the same
+        #     hairline written differently and must pass; "1em" resolves against
+        #     a font this checker never sees, so it cannot be compared to a
+        #     pixel threshold and has to say so rather than guess. An earlier
+        #     round matched only the forms the shipped example happened to use,
+        #     which rejected a contributor for writing the same number another
+        #     way — a gate failing at its actual job.
+        for value, should_pass in ((".75", True), ("+0.75", True), ("7.5e-1", True), ("1em", False)):
+            fixture = source.replace('stroke-width="0.75"', f'stroke-width="{value}"')
+            if fixture == source:
+                failures.append("could not build the length fixture (anchor moved)")
+                continue
+            code, output = run(write(directory, f"len-{value}.html", fixture))
+            if should_pass and code != 0:
+                failures.append(f"stroke-width={value!r} was rejected: {output.strip()}")
+            elif not should_pass and code == 0:
+                failures.append(f"stroke-width={value!r} was accepted despite being uncomparable")
+            else:
+                verb = "accepted" if should_pass else "reported as uncomparable"
+                print(f"OK: stroke-width={value!r} is {verb}")
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.

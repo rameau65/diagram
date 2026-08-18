@@ -104,9 +104,21 @@ STYLED_GEOMETRY_RE = re.compile(r"<(?P<tag>path|rect)\b(?P<attrs>[^>]*)>", re.IG
 STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>(?P<css>.*?)</style>", re.IGNORECASE | re.DOTALL)
 CONTAINER_RE = re.compile(r"<(?P<tag>svg|g)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
 STROKE_WIDTH_RE = re.compile(r"\bstroke-width\b", re.IGNORECASE)
-# CSS lengths carry units: "0.75", "0.75px" and "0.5pt" are all valid SVG, and
-# treating a unit suffix as unreadable rejects a perfectly good diagram.
-LEADING_NUMBER_RE = re.compile(r"^(-?\d+(?:\.\d+)?)\s*[a-z%]*$", re.IGNORECASE)
+# The SVG number grammar, not the subset this file happens to use. ".75", "+1"
+# and "1.5e-1" are all legal and all mean 0.75, 1 and 0.15 - writing a regex
+# around the forms in the shipped example rejects a contributor who writes the
+# same width a different way, which is a gate failing at its actual job.
+LENGTH_RE = re.compile(
+    r"^(?P<number>[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(?P<unit>[a-z%]*)$",
+    re.IGNORECASE,
+)
+# Absolute units convert to px exactly (CSS Values 3). Relative ones resolve
+# against a font or a viewport this checker never sees, so a number carrying one
+# cannot be compared to a pixel threshold at all - say so rather than guess.
+PX_PER_UNIT = {
+    "": 1.0, "px": 1.0, "pt": 96 / 72, "pc": 16.0,
+    "in": 96.0, "cm": 96 / 2.54, "mm": 96 / 25.4, "q": 96 / 101.6,
+}
 NUMBER_RE = re.compile(NUMBER)
 COMMAND_RE = re.compile(r"[A-Za-z]")
 # The canonical ribbon: a move, a cubic down one edge, a straight end cap, a
@@ -409,15 +421,24 @@ def check(path: Path) -> list[str]:
         raw = dict(ATTR_RE.findall(m.group("attrs"))).get("stroke-width")
         if raw is None:
             continue
-        number = LEADING_NUMBER_RE.match(raw.strip())
-        if not number:
+        parsed = LENGTH_RE.match(raw.strip())
+        if not parsed:
             findings.append(
                 f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> has "
                 f"stroke-width={raw!r}, which is not a length this checker can read — "
                 f"and an unread stroke width is an unknown amount of apparent volume"
             )
             continue
-        width = float(number.group(1))
+        unit = parsed.group("unit").lower()
+        if unit not in PX_PER_UNIT:
+            findings.append(
+                f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> has "
+                f"stroke-width={raw!r}, and {unit!r} resolves against a font or viewport "
+                f"this checker never sees — so it cannot tell whether that is a hairline "
+                f"or a band. Use an absolute length"
+            )
+            continue
+        width = float(parsed.group("number")) * PX_PER_UNIT[unit]
         if width > NON_VOLUME_MAX_STROKE:
             findings.append(
                 f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> has "
