@@ -488,6 +488,35 @@ def main() -> int:
             else:
                 print(f"OK: {why} is reported, not crashed")
 
+        # 8p. Colour syntax, both polarities and every form. This file wrote a
+        #     shape-matcher for whichever syntax was in front of it three times
+        #     running, and each attempt rejected a valid colour or accepted an
+        #     invisible one. The table is the point: modern space-separated rgb
+        #     must pass, and an 8-digit hex with a zero alpha must not.
+        anchor_fill = 'fill="rgba(235,108,54,0.16)"'
+        for colour, visible in (
+            ("rgb(235 108 54 / 0.16)", True),     # CSS Color 4, space separated
+            ("rgb(235 108 54)", True),            # modern, no alpha at all
+            ("rgba(235 108 54 / 16%)", True),     # percentage alpha
+            ("#eb6c3628", True),                  # 8-digit hex, alpha 0x28
+            ("rgb(235 108 54 / 0)", False),       # modern, zero alpha
+            ("#eb6c3600", False),                 # 8-digit hex, zero alpha
+            ("hsl(20 82% 57% / 0)", False),       # not an rgb function at all
+        ):
+            fixture = source.replace(anchor_fill, f'fill="{colour}"', 1)
+            if fixture == source:
+                failures.append("could not build the colour fixture (anchor moved)")
+                continue
+            code, output = run(write(directory, "colour.html", fixture))
+            if "Traceback" in output:
+                failures.append(f"fill={colour!r} crashed the checker: {output.strip()[:160]}")
+            elif visible and code != 0:
+                failures.append(f"fill={colour!r} is a visible colour but was rejected: {output.strip()[:160]}")
+            elif not visible and code == 0:
+                failures.append(f"fill={colour!r} paints nothing but was accepted")
+            else:
+                print(f"OK: fill={colour!r} reads as {'visible' if visible else 'invisible'}")
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.

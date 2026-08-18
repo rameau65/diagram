@@ -104,11 +104,15 @@ STYLED_GEOMETRY_RE = re.compile(r"<(?P<tag>path|rect)\b(?P<attrs>[^>]*)>", re.IG
 STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>(?P<css>.*?)</style>", re.IGNORECASE | re.DOTALL)
 CONTAINER_RE = re.compile(r"<(?P<tag>svg|g)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
 STROKE_WIDTH_RE = re.compile(r"\bstroke-width\b", re.IGNORECASE)
-# rgba(r,g,b,0) paints nothing, and neither does a zero fill-opacity. Capture the
-# WHOLE argument list rather than "the last number": grabbing the last component
-# reads the blue channel of rgb(0,0,0) as a zero alpha and calls plain black
-# invisible. The component count is what distinguishes the two forms.
-RGB_FUNC_RE = re.compile(r"^rgba?\(\s*(?P<args>[^)]*)\)$", re.IGNORECASE)
+# Alpha can be written five ways and this file got it wrong three times by
+# pattern-matching whichever one was in front of it. So: parse the colour's
+# STRUCTURE. Legacy rgba(r, g, b, a); modern rgb(r g b / a) with any function
+# name; #rgba and #rrggbbaa; the keyword `transparent`; and everything else,
+# which is opaque. Anything shaped like a colour but not readable is reported
+# rather than assumed either way.
+HEX_COLOR_RE = re.compile(r"^#(?P<digits>[0-9a-f]+)$", re.IGNORECASE)
+FUNC_COLOR_RE = re.compile(r"^(?P<name>[a-z-]+)\(\s*(?P<args>.*?)\s*\)$", re.IGNORECASE | re.DOTALL)
+ALPHA_TOKEN_RE = re.compile(r"^(?P<number>[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?P<pct>%?)$")
 # The SVG number grammar, not the subset this file happens to use. ".75", "+1"
 # and "1.5e-1" are all legal and all mean 0.75, 1 and 0.15 - writing a regex
 # around the forms in the shipped example rejects a contributor who writes the
@@ -271,6 +275,53 @@ def stroke_width_px(attrs: dict) -> tuple[float | None, str | None]:
     return float(parsed.group("number")) * PX_PER_UNIT[unit], None
 
 
+def fill_alpha(value: str) -> tuple[float | None, str | None]:
+    """Alpha of a CSS colour, or a reason it cannot be read. None means opaque.
+
+    Written once, for every syntax, because writing it per-syntax is how this
+    file came to reject `rgb(235 108 54 / 0.16)` while accepting `#eb6c3600`.
+    """
+    colour = value.strip().lower()
+    if not colour:
+        return None, None
+    if colour in {"none", "transparent"}:
+        return 0.0, None
+
+    hexed = HEX_COLOR_RE.match(colour)
+    if hexed:
+        digits = hexed.group("digits")
+        if len(digits) in {3, 6}:
+            return None, None                       # no alpha channel: opaque
+        if len(digits) == 4:
+            return int(digits[3] * 2, 16) / 255, None
+        if len(digits) == 8:
+            return int(digits[6:], 16) / 255, None
+        return None, f"{value!r} is not a 3, 4, 6 or 8 digit hex colour"
+
+    func = FUNC_COLOR_RE.match(colour)
+    if not func:
+        return None, None                           # a named colour: opaque
+
+    args = func.group("args")
+    token = None
+    if "/" in args:                                 # modern: fn(a b c / alpha)
+        token = args.split("/", 1)[1].strip()
+    else:
+        parts = [a.strip() for a in args.split(",")]
+        if len(parts) == 4:                         # legacy: fn(a, b, c, alpha)
+            token = parts[3]
+        elif len(parts) != 1 and len(parts) != 3:
+            return None, f"{value!r} has {len(parts)} components"
+    if token is None:
+        return None, None                           # no alpha given: opaque
+
+    parsed = ALPHA_TOKEN_RE.match(token)
+    if not parsed:
+        return None, f"{value!r} has an alpha this checker cannot read"
+    alpha = float(parsed.group("number"))
+    return (alpha / 100 if parsed.group("pct") else alpha), None
+
+
 def paints_a_fill(attrs: dict) -> tuple[bool | None, str | None]:
     """Whether a shape paints its interior, or a reason that cannot be decided.
 
@@ -284,27 +335,20 @@ def paints_a_fill(attrs: dict) -> tuple[bool | None, str | None]:
     turns a CI diagnosis into a traceback, which tells the contributor nothing
     about what is wrong with their file.
     """
-    fill = attrs.get("fill", "").strip().lower()
-    if fill in {"none", "transparent"}:
+    alpha, why = fill_alpha(attrs.get("fill", ""))
+    if why:
+        return None, why
+    if alpha == 0:
         return False, None
-    func = RGB_FUNC_RE.match(fill)
-    if func:
-        args = [a.strip() for a in func.group("args").split(",")]
-        if len(args) == 4:
-            try:
-                if float(args[3]) == 0:
-                    return False, None
-            except ValueError:
-                return None, f"fill={attrs['fill']!r} has an alpha this checker cannot read"
-        elif len(args) != 3:
-            return None, f"fill={attrs['fill']!r} has {len(args)} components, not 3 or 4"
+
     raw = attrs.get("fill-opacity", "").strip()
     if raw:
-        try:
-            if float(raw) == 0:
-                return False, None
-        except ValueError:
+        parsed = ALPHA_TOKEN_RE.match(raw)
+        if not parsed:
             return None, f"fill-opacity={raw!r} is not a number"
+        opacity = float(parsed.group("number"))
+        if (opacity / 100 if parsed.group("pct") else opacity) == 0:
+            return False, None
     return True, None
 
 
