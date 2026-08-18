@@ -1,4 +1,4 @@
-# ADR 0002 — Semantic patterns never expand the 27-type taxonomy
+# ADR 0002 — Semantic patterns never expand the visual-type taxonomy
 
 **Status:** accepted (v2.3)
 
@@ -19,5 +19,7 @@ Behavior is a separate axis. The seven semantic patterns in `references/semantic
 ## Amendments
 
 **2026-08-18 — the count is 28.** Treemap was admitted under the escape clause above: recursive area subdivision is a layout grammar no existing type provides (bar encodes with length, nested with containment and no quantity, pyramid with rank). It shipped the full §10 set, and the counters named above moved 27 → 28 together with the prose.
+
+**2026-08-18 — the count is 29.** Sankey was admitted under the same clause: flow-conserving ribbons between staged nodes is a layout grammar no existing type provides. The nearest candidates each fail on the same axis — pyramid/funnel narrows monotonically and cannot branch or merge, bar encodes with length against a shared baseline rather than with width along a path, tree draws parent-to-child structure with no quantity, and treemap encodes a single moment by area with no movement between states. None can express conservation, which is the whole claim a sankey makes. It shipped the full §10 set, and the counters named above moved 28 → 29 together with the prose.
 
 The decision itself is unchanged — semantic patterns still never add a type, and the count still moves only for a new *layout* grammar. What this amendment records is the procedure: the two counters are this ADR's enforcement, so a PR that edits them without amending this file has quietly made itself the authority. Amend here in the same PR, or the number in the test is just whatever the last contributor typed.

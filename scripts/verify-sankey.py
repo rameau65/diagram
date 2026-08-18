@@ -1,0 +1,580 @@
+#!/usr/bin/env python3
+"""Verify the invariants a sankey can silently break.
+
+A sankey's claim is that **ribbon width is volume and volume is conserved**.
+Every way of breaking that claim renders perfectly. Nothing errors, nothing
+disappears, and no existing gate would notice: `lint-skin.py` reads colors,
+fonts and the a11y contract; `verify-geometry.py` reads label masks against
+later-painted nodes. Neither compares a ribbon against the number printed
+beside it, and neither adds up what enters a node against what leaves it.
+
+Five checks, in the order a defect is likely to reach review:
+
+1. CONSERVATION - what enters a node must leave it. This is the check the type
+   exists for. A ribbon quietly narrowed between two stages is invisible: the
+   eye has no reference width to compare against, so 26 quads arriving and 24
+   departing looks exactly like 26 arriving and 26 departing. Volume
+   that genuinely leaves the story must be drawn as a named node in the final
+   column, not allowed to evaporate mid-diagram.
+
+2. COLUMN TOTALS - every stage must carry the same total. This is conservation
+   read the other way, and it is what catches a whole node being forgotten
+   rather than a single ribbon being wrong.
+
+3. RIBBON WIDTH CONSTANCY - a ribbon must be the same width at both ends. A
+   ribbon that widens as it travels invents volume out of nothing; one that
+   narrows destroys it. Because the two ends are hundreds of pixels apart, a
+   taper of several pixels reads as perspective rather than as an error.
+
+4. VALUE FIDELITY - a node's drawn height must match the value printed beside
+   it, on one scale shared by every node in the figure. Checked as RELATIVE
+   error, for the reason the treemap checker gives: an absolute threshold
+   passes exactly the small nodes most likely to be wrong.
+
+5. CONTROL-POINT PLACEMENT - both Bezier controls belong on the corridor
+   midline, each at the y of the edge it steers. B'(1) = 3(P3 - P2), so the
+   arrival tangent is set by the last control alone: on the midline it is
+   exactly horizontal and the ribbon plugs into its bar flat. On the target's x
+   the control coincides with the endpoint, the first derivative vanishes, and
+   the eye reads B''(1) instead - 133 degrees off horizontal in this figure.
+   Every endpoint is still correct, so nothing else here would catch it.
+
+`--all` adds two more. The light, dark and full-editorial variants must be
+geometrically identical - they are one figure in three skins, and three
+hand-maintained copies only stay in agreement if something checks. And the
+element pattern in `references/type-sankey.md` must be a literal excerpt of the
+shipped example: a code sample is the one piece of geometry nothing renders, so
+it rots in silence the first time the layout moves, and it is exactly what the
+next contributor copies. Both live here rather than in a build script, because a
+generator that is not run proves nothing.
+
+Guards sit under all of that, because the worst outcome for a checker is not a
+missed defect but a clean exit having read nothing. A <path> that does not parse
+as a ribbon is reported rather than skipped, and so is a ribbon end that lands on
+no node bar, a file whose node bars fall outside the size window, and a figure
+with bars but no ribbons - each would otherwise quietly remove a shape from the
+sums, or leave every check to pass vacuously. `--all` additionally refuses to run
+unless all three shipped variants are present, because a glob that matches
+nothing reads no files, finds no faults, and exits 0.
+
+The widest guard is the first one to run. Everything here reads raw coordinates,
+which is only sound while the markup means what it says - so a file carrying a
+transform, a clip path, a mask or a hidden element is REFUSED, not checked. Any
+one of those breaks all five invariants above while every number this checker
+reads stays correct, and catching them properly would mean reimplementing a
+browser. Declining to certify is the honest answer, and it costs nothing: no
+shipped sankey uses any of them.
+
+Pure Python and no browser, like every other gate in this repo.
+
+Usage:
+    python3 scripts/verify-sankey.py --all
+    python3 scripts/verify-sankey.py skills/diagram-design/assets/example-sankey.html
+
+Exit: 0 clean, 1 findings, 2 usage.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ASSET_DIR = ROOT / "skills/diagram-design/assets"
+
+NUMBER = r"-?\d+(?:\.\d+)?"
+PATH_RE = re.compile(r"<path\b[^>]*\bd=\"(?P<d>[^\"]*)\"", re.IGNORECASE)
+NUMBER_RE = re.compile(NUMBER)
+COMMAND_RE = re.compile(r"[A-Za-z]")
+# The canonical ribbon: a move, a cubic down one edge, a straight end cap, a
+# cubic back along the other edge, close. Anything else in the figure is not a
+# ribbon - and a path that does not match is REPORTED rather than skipped,
+# because a checker that silently parses nothing is worse than no checker.
+RIBBON_COMMANDS = ["M", "C", "L", "C", "Z"]
+RIBBON_COORDS = 16
+RECT_RE = re.compile(
+    r'<rect\b[^>]*?\bx="(?P<x>' + NUMBER + r')"\s+y="(?P<y>' + NUMBER + r')"\s+'
+    r'width="(?P<w>' + NUMBER + r')"\s+height="(?P<h>' + NUMBER + r')"',
+    re.IGNORECASE,
+)
+TEXT_RE = re.compile(r"<text\b(?P<attrs>[^>]*)>(?P<body>.*?)</text>", re.IGNORECASE | re.DOTALL)
+ATTR_RE = re.compile(r'(?P<name>[\w:-]+)="(?P<value>[^"]*)"')
+TAG_RE = re.compile(r"<[^>]+>")
+# The value line is the only label in a node's block that STARTS with a digit:
+# the name starts with a letter and the sublabel with an em dash. Anchor on the
+# leading number ONLY - requiring a unit word right after it silently stops
+# matching the moment the format changes to something like "8,160 - 68%", and a
+# value check that attaches to nothing passes everything.
+VALUE_RE = re.compile(r"^(?P<num>\d[\d,]*(?:\.\d+)?)(?![\d,.])")
+
+# A node bar is a thin vertical rect inside the plot band. The legend keys are
+# 16x10 and the two background rects are the full viewBox, so both fall out on
+# width and on the band test.
+BAR_MIN_W, BAR_MAX_W = 5.0, 14.0
+BAR_MIN_H = 8.0
+BAND_TOP, BAND_BOTTOM = 30.0, 440.0
+COLUMN_EPS = 1.5      # x values this close are the same column
+EDGE_EPS = 2.0        # a ribbon end this close to a bar edge is attached to it
+
+RIBBON_WIDTH_TOL = 0.5   # px, a ribbon's two ends
+NODE_TOL = 0.75          # px, in vs out at one node
+COLUMN_TOL = 1.0         # px, stage against stage
+SCALE_TOL = 4.0          # %, relative, drawn height vs printed value
+CONTROL_TOL = 0.5        # px, a Bezier control against where it must sit
+
+# Constructs that decouple what renders from what the markup literally says. A
+# checker that reads coordinates cannot reason about any of them, so a file
+# using one is refused rather than certified. Scoped to sankey files only - other
+# types use transforms legitimately, and this checker never sees them.
+OPAQUE_CONSTRUCTS = (
+    (re.compile(r"\btransform\s*=", re.IGNORECASE), "a transform"),
+    (re.compile(r"\bclip-path\s*[=:]", re.IGNORECASE), "a clip path"),
+    (re.compile(r"\bmask\s*=", re.IGNORECASE), "a mask"),
+    (re.compile(r"\bdisplay\s*[:=]\s*[\"']?\s*none", re.IGNORECASE), "a hidden element"),
+    (re.compile(r"\bvisibility\s*[:=]\s*[\"']?\s*hidden", re.IGNORECASE), "a hidden element"),
+    (re.compile(r"\bopacity\s*=\s*[\"']0(?:\.0+)?[\"']", re.IGNORECASE),
+     "a fully transparent element"),
+)
+# Self-test at import: a pattern that cannot match is a check that does not
+# exist, and it fails open. That already happened once here - an escaping slip
+# turned every \b into a literal backspace and four of the six patterns quietly
+# stopped matching anything.
+for _pattern, _what in OPAQUE_CONSTRUCTS:
+    if "\b" in _pattern.pattern:
+        raise SystemExit(
+            f"verify-sankey.py: the {_what!r} pattern holds a literal backspace - "
+            f"a raw string was lost and this check would never fire"
+        )
+
+
+def line_of(source: str, offset: int) -> int:
+    return source.count("\n", 0, offset) + 1
+
+
+def plain(body: str) -> str:
+    return html.unescape(TAG_RE.sub("", body)).strip()
+
+
+class Bar:
+    __slots__ = ("x", "y", "w", "h", "offset", "value", "label", "inflow", "outflow")
+
+    def __init__(self, x: float, y: float, w: float, h: float, offset: int) -> None:
+        self.x, self.y, self.w, self.h, self.offset = x, y, w, h, offset
+        self.value: float | None = None
+        self.label = ""
+        self.inflow = 0.0
+        self.outflow = 0.0
+
+    @property
+    def bottom(self) -> float:
+        return self.y + self.h
+
+    @property
+    def right(self) -> float:
+        return self.x + self.w
+
+
+class Ribbon:
+    __slots__ = ("x0", "y0t", "y0b", "x1", "y1t", "y1b", "controls", "offset")
+
+    def __init__(self, nums: list[float], offset: int) -> None:
+        # index:  0   1     2  3    4  5    6  7     8  9    10 11   12 13   14 15
+        #      M x0,y0t  C xm,y0t xm,y1t x1,y1t  L x1,y1b  C xm,y1b xm,y0b x0,y0b  Z
+        self.x0, self.y0t = nums[0], nums[1]
+        self.x1, self.y1t = nums[6], nums[7]
+        self.y1b = nums[9]
+        self.y0b = nums[15]
+        # (control x, control y, the y it must share) for all four handles.
+        self.controls = (
+            (nums[2], nums[3], nums[1]),    # leaving, top edge
+            (nums[4], nums[5], nums[7]),    # arriving, top edge
+            (nums[10], nums[11], nums[9]),  # leaving target, bottom edge
+            (nums[12], nums[13], nums[15]), # arriving source, bottom edge
+        )
+        self.offset = offset
+
+    @property
+    def source_h(self) -> float:
+        return self.y0b - self.y0t
+
+    @property
+    def target_h(self) -> float:
+        return self.y1b - self.y1t
+
+    @property
+    def midline(self) -> float:
+        return (self.x0 + self.x1) / 2
+
+
+def parse_bars(source: str) -> list[Bar]:
+    bars: list[Bar] = []
+    for m in RECT_RE.finditer(source):
+        x, y, w, h = (float(m.group(k)) for k in ("x", "y", "w", "h"))
+        if not (BAR_MIN_W <= w <= BAR_MAX_W) or h < BAR_MIN_H:
+            continue
+        if y < BAND_TOP or y + h > BAND_BOTTOM:
+            continue
+        bars.append(Bar(x, y, w, h, m.start()))
+    return bars
+
+
+def parse_ribbons(source: str, findings: list[str], name: str) -> list[Ribbon]:
+    ribbons: list[Ribbon] = []
+    for m in PATH_RE.finditer(source):
+        d = m.group("d")
+        commands = [c.upper() for c in COMMAND_RE.findall(d)]
+        nums = [float(v) for v in NUMBER_RE.findall(d)]
+        if commands == RIBBON_COMMANDS and len(nums) == RIBBON_COORDS:
+            ribbons.append(Ribbon(nums, m.start()))
+            continue
+        findings.append(
+            f"{name}:{line_of(source, m.start())}: <path> is not a readable ribbon "
+            f"(expected M/C/L/C/Z with {RIBBON_COORDS} coordinates; found "
+            f"{'/'.join(commands) or 'none'} with {len(nums)}) — this checker cannot "
+            f"confirm its width is conserved, so it must not ship unexamined"
+        )
+    return ribbons
+
+
+def attach_values(source: str, bars: list[Bar]) -> None:
+    """Bind each bar to the value line printed in its own label block."""
+    for m in TEXT_RE.finditer(source):
+        attrs = {a.group("name"): a.group("value") for a in ATTR_RE.finditer(m.group("attrs"))}
+        try:
+            x, y = float(attrs["x"]), float(attrs["y"])
+        except (KeyError, ValueError):
+            continue
+        if attrs.get("text-anchor") in {"end", "middle"}:
+            continue        # annotations and the source line, not node labels
+        body = plain(m.group("body"))
+        hit = VALUE_RE.match(body)
+        if not hit:
+            continue
+        # Label windows overlap whenever a node is shorter than the window, so
+        # take the NEAREST bar above the baseline rather than the first one in
+        # document order - otherwise which node owns a value depends on the
+        # order the bars happen to be written in.
+        candidates = [
+            bar for bar in bars
+            if bar.right + 2 <= x <= bar.right + 60 and bar.y <= y <= bar.y + 48
+        ]
+        if not candidates:
+            continue
+        host = min(candidates, key=lambda bar: y - bar.y)
+        if host.value is None:
+            host.value = float(hit.group("num").replace(",", ""))
+            host.label = body
+
+
+def check(path: Path) -> list[str]:
+    source = path.read_text(encoding="utf-8")
+    name = path.name
+    findings: list[str] = []
+
+    # Everything below reads raw coordinates out of the markup. That is only
+    # sound while the markup means what it says, so refuse the file outright if
+    # it uses anything that moves, clips or hides geometry at render time —
+    # a transform, a clip, a mask, or a hidden element. Each of those lets every
+    # invariant here be broken while the numbers this checker reads stay
+    # perfectly correct, and reimplementing SVG rendering to catch that would be
+    # reimplementing a browser. Refusing to certify is the honest answer, and it
+    # costs nothing: no shipped sankey uses any of them.
+    for pattern, what in OPAQUE_CONSTRUCTS:
+        hit = pattern.search(source)
+        if hit:
+            findings.append(
+                f"{name}:{line_of(source, hit.start())}: uses {what}, which changes "
+                f"what renders without changing the coordinates this checker reads — "
+                f"every check below could pass on a figure that draws something else. "
+                f"Lay sankey geometry out in absolute coordinates instead"
+            )
+    if findings:
+        return findings
+
+    bars = parse_bars(source)
+    ribbons = parse_ribbons(source, findings, name)
+    # A half-parsed figure is the worst outcome this checker can have: every
+    # check below is per-node or per-ribbon, so a file with bars but no ribbons
+    # (or the reverse) would pass in silence having verified nothing. Both sides
+    # have to be present, and saying so is not the same as saying it is clean.
+    if bars or ribbons:
+        if len(bars) < 3:
+            findings.append(
+                f"{name}: found {len(ribbons)} ribbon(s) but only {len(bars)} node bar(s) — "
+                f"a node bar is a rect {BAR_MIN_W:g}-{BAR_MAX_W:g}px wide and at least "
+                f"{BAR_MIN_H:g}px tall inside the plot band. Nothing here could be checked, "
+                f"which is not the same as nothing being wrong"
+            )
+        if len(ribbons) < 2:
+            findings.append(
+                f"{name}: found {len(bars)} node bar(s) but only {len(ribbons)} readable "
+                f"ribbon(s) — a sankey with no ribbons carries no flow, and every "
+                f"conservation check below would pass on it vacuously"
+            )
+    if len(bars) < 3 or len(ribbons) < 2:
+        return findings
+    attach_values(source, bars)
+
+    # 5. A ribbon must meet its node bars square-on.
+    #
+    #    For a cubic, B'(1) = 3(P3 - P2): the arrival tangent is set by the last
+    #    control point and nothing else. Park both controls on the corridor
+    #    midline and that tangent is exactly horizontal, so the ribbon plugs into
+    #    the bar flat. Put one on the target's x instead and P2 coincides with
+    #    P3, the first derivative vanishes, and the visible approach falls to
+    #    B''(1) - measured at 133 degrees off horizontal for a ribbon in this
+    #    figure. It renders as a band skewed into its own node, and no other
+    #    check here would notice, because the endpoints are still correct.
+    for r in ribbons:
+        for index, (cx, cy, expected_y) in enumerate(r.controls, 1):
+            if abs(cx - r.midline) > CONTROL_TOL:
+                findings.append(
+                    f"{name}:{line_of(source, r.offset)}: ribbon control point "
+                    f"{index} sits at x={cx:g} instead of the corridor midline "
+                    f"{r.midline:g} — the arrival tangent degenerates and the "
+                    f"ribbon meets its node bar at a slant"
+                )
+            if abs(cy - expected_y) > CONTROL_TOL:
+                findings.append(
+                    f"{name}:{line_of(source, r.offset)}: ribbon control point "
+                    f"{index} sits at y={cy:g} but its edge ends at {expected_y:g} — "
+                    f"an edge whose control leaves its own y bulges away from the "
+                    f"width the ribbon claims to carry"
+                )
+
+    # 3. A ribbon must not change width along its run.
+    for r in ribbons:
+        drift = abs(r.source_h - r.target_h)
+        if drift > RIBBON_WIDTH_TOL:
+            findings.append(
+                f"{name}:{line_of(source, r.offset)}: ribbon leaves at "
+                f"{r.source_h:.2f}px and arrives at {r.target_h:.2f}px — a "
+                f"{drift:.2f}px change in width invents or destroys volume; "
+                f"width must be constant along a ribbon"
+            )
+
+    # Attach every ribbon end to the bar it touches. An end that lands on no bar
+    # is reported rather than dropped: an unattached ribbon is invisible to the
+    # conservation sums, so silently skipping it would let the exact defect this
+    # checker exists for slip through as a clean run.
+    for r in ribbons:
+        ends = {"leaves": False, "arrives": False}
+        for bar in bars:
+            if abs(r.x0 - bar.right) <= EDGE_EPS and bar.y - EDGE_EPS <= r.y0t <= bar.bottom + EDGE_EPS:
+                bar.outflow += r.source_h
+                ends["leaves"] = True
+            if abs(r.x1 - bar.x) <= EDGE_EPS and bar.y - EDGE_EPS <= r.y1t <= bar.bottom + EDGE_EPS:
+                bar.inflow += r.target_h
+                ends["arrives"] = True
+        loose = [side for side, hit in ends.items() if not hit]
+        if loose:
+            findings.append(
+                f"{name}:{line_of(source, r.offset)}: ribbon "
+                f"({r.x0:g},{r.y0t:g}) → ({r.x1:g},{r.y1t:g}) {' and '.join(loose)} at no "
+                f"node bar — a ribbon that touches nothing is counted in no node's "
+                f"balance, so it must not ship unattached"
+            )
+
+    # 1. Conservation, read at each node.
+    for bar in bars:
+        who = bar.label or f"{bar.w:g}x{bar.h:g} at {bar.x:g},{bar.y:g}"
+        if bar.inflow > 0 and bar.outflow > 0:
+            gap = abs(bar.inflow - bar.outflow)
+            if gap > NODE_TOL:
+                findings.append(
+                    f"{name}:{line_of(source, bar.offset)}: node {who!r} takes in "
+                    f"{bar.inflow:.2f}px and puts out {bar.outflow:.2f}px — {gap:.2f}px "
+                    f"is unaccounted for. Flow that leaves the story needs its own "
+                    f"named node in the final column, not a quiet disappearance"
+                )
+        for side, total in (("inflow", bar.inflow), ("outflow", bar.outflow)):
+            if total > 0 and abs(total - bar.h) > NODE_TOL:
+                findings.append(
+                    f"{name}:{line_of(source, bar.offset)}: node {who!r} is {bar.h:.2f}px "
+                    f"tall but its {side} sums to {total:.2f}px — the bar must be exactly "
+                    f"as tall as the flow through it"
+                )
+
+    # 2. Every stage carries the same total.
+    columns: dict[float, float] = {}
+    for bar in bars:
+        key = next((k for k in columns if abs(k - bar.x) <= COLUMN_EPS), bar.x)
+        columns[key] = columns.get(key, 0.0) + bar.h
+    if len(columns) >= 2:
+        totals = sorted(columns.items())
+        reference = totals[0][1]
+        for x, total in totals[1:]:
+            if abs(total - reference) > COLUMN_TOL:
+                findings.append(
+                    f"{name}: the stage at x={x:g} carries {total:.2f}px against "
+                    f"{reference:.2f}px at x={totals[0][0]:g} — every stage of a sankey "
+                    f"shows the same whole, so a stage that drops volume has to say "
+                    f"where it went"
+                )
+
+    # 4. One scale, printed value to drawn height.
+    scaled = [(bar, bar.h / bar.value) for bar in bars if bar.value]
+    if len(scaled) >= 3:
+        reference = sorted(s for _, s in scaled)[len(scaled) // 2]   # median
+        for bar, scale in scaled:
+            relative = (scale - reference) / reference * 100
+            if abs(relative) > SCALE_TOL:
+                findings.append(
+                    f"{name}:{line_of(source, bar.offset)}: node {bar.label!r} draws "
+                    f"{bar.h:.2f}px for {bar.value:g}, which is {relative:+.1f}% off the "
+                    f"scale the rest of the figure uses. Width is the only encoding; "
+                    f"resize the node"
+                )
+    return findings
+
+
+def geometry(path: Path) -> list[str]:
+    """The shape of a figure, stripped of every token that a skin changes."""
+    source = path.read_text(encoding="utf-8")
+    shape = [
+        f"bar {b.x:g} {b.y:g} {b.w:g} {b.h:g}"
+        for b in sorted(parse_bars(source), key=lambda b: (b.x, b.y))
+    ]
+    ribbons = sorted(
+        parse_ribbons(source, [], path.name),
+        key=lambda r: (r.x0, r.y0t),
+    )
+    shape += [
+        f"ribbon {r.x0:g} {r.y0t:g} {r.y0b:g} {r.x1:g} {r.y1t:g} {r.y1b:g}"
+        for r in ribbons
+    ]
+    return shape
+
+
+VARIANTS = ("example-sankey.html", "example-sankey-dark.html", "example-sankey-full.html")
+REFERENCE_DOC = ROOT / "skills/diagram-design/references/type-sankey.md"
+SVG_BLOCK_RE = re.compile(r"```svg\n(?P<body>.*?)```", re.DOTALL)
+ELEMENT_RE = re.compile(
+    r"<(?P<tag>rect|text|path)\b(?P<rest>[^>]*?)(?:/>|>(?P<body>.*?)</(?P=tag)>)",
+    re.DOTALL | re.IGNORECASE,
+)
+WHITESPACE_RE = re.compile(r"\s+")
+
+
+def squashed(text: str) -> str:
+    return WHITESPACE_RE.sub(" ", text).strip()
+
+
+def check_reference_excerpt(findings: list[str]) -> None:
+    """The type reference's element pattern must be a real excerpt.
+
+    A code sample in a doc is the one piece of geometry nothing renders, so it
+    drifts silently the first time the layout moves - and it is precisely what
+    a contributor copies when building the next diagram of this type. Requiring
+    it to appear verbatim in the shipped example makes the sample as trustworthy
+    as the figure it came from.
+    """
+    if not REFERENCE_DOC.exists():
+        findings.append(f"missing type reference: {REFERENCE_DOC.name}")
+        return
+    light = ASSET_DIR / VARIANTS[0]
+    if not light.exists():
+        return
+    haystack = squashed(light.read_text(encoding="utf-8"))
+    for block in SVG_BLOCK_RE.finditer(REFERENCE_DOC.read_text(encoding="utf-8")):
+        for element in ELEMENT_RE.finditer(block.group("body")):
+            needle = squashed(element.group(0))
+            if needle not in haystack:
+                findings.append(
+                    f"{REFERENCE_DOC.name}: the element pattern shows "
+                    f"{needle[:72]!r}, which is not in {VARIANTS[0]} — a sample "
+                    f"nothing renders drifts the moment the layout moves, and it "
+                    f"is what the next contributor will copy. Paste a real excerpt"
+                )
+
+
+def check_variants(paths: list[Path]) -> list[str]:
+    if len(paths) < 2:
+        return []
+    findings: list[str] = []
+    # Compare against the light minimal, not whatever the glob sorted first, so
+    # the diagnostic names the canonical file a reader would go and look at.
+    base = next((p for p in paths if p.name == VARIANTS[0]), paths[0])
+    reference = geometry(base)
+    for path in paths:
+        if path == base:
+            continue
+        other = geometry(path)
+        if other == reference:
+            continue
+        extra = [line for line in other if line not in reference]
+        missing = [line for line in reference if line not in other]
+        detail = (extra + missing)[:3]
+        findings.append(
+            f"{path.name}: geometry differs from {base.name} "
+            f"({len(extra)} added, {len(missing)} missing; e.g. {'; '.join(detail)}) — "
+            f"the variants are one figure in three skins, so only tokens may differ. "
+            f"Regenerate them from a single model instead of editing each by hand"
+        )
+    return findings
+
+
+def targets(args: argparse.Namespace) -> list[Path]:
+    if args.all:
+        return sorted(ASSET_DIR.glob("example-sankey*.html"))
+    return [Path(p) for p in args.paths]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Verify sankey flow conservation, ribbon width and value fidelity."
+    )
+    parser.add_argument("paths", nargs="*", help="HTML files to check")
+    parser.add_argument("--all", action="store_true", help="check every shipped sankey example")
+    args = parser.parse_args()
+    if not args.all and not args.paths:
+        parser.print_help()
+        return 2
+
+    paths = targets(args)
+    # A glob that matches nothing is the quietest way for a gate to stop
+    # gating: it reads no files, finds no faults, and exits 0. --all knows
+    # exactly which three files the type ships, so it can tell the difference
+    # between "clean" and "not there".
+    if args.all:
+        missing = [name for name in VARIANTS if not (ASSET_DIR / name).exists()]
+        if missing:
+            print(
+                f"error: --all expects the three shipped variants in "
+                f"{ASSET_DIR.relative_to(ROOT).as_posix()}; missing "
+                f"{', '.join(missing)}",
+                file=sys.stderr,
+            )
+            return 2
+    elif not paths:
+        parser.print_help()
+        return 2
+
+    findings: list[str] = []
+    for path in paths:
+        if not path.exists():
+            print(f"error: {path} does not exist", file=sys.stderr)
+            return 2
+        findings.extend(check(path))
+    if args.all:
+        findings.extend(check_variants(paths))
+        check_reference_excerpt(findings)
+
+    for finding in findings:
+        print(finding)
+    if findings:
+        print(f"\n{len(findings)} sankey finding(s) across {len(paths)} file(s).")
+        return 1
+    print(
+        f"OK sankey: {len(paths)} file(s), flow conserved at every node, stages carry "
+        f"equal totals, ribbons hold their width"
+        + (", variants share one geometry" if args.all else "")
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

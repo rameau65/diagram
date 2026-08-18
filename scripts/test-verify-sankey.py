@@ -1,0 +1,298 @@
+#!/usr/bin/env python3
+"""Adversarial tests for verify-sankey.py — both polarities.
+
+Per ADR 0005, a geometric contract in this repo is a checker plus fixtures that
+prove it fires when it should and stays quiet when it shouldn't. Each mutation
+below is a defect that renders perfectly and that no other gate would catch:
+a ribbon that narrows as it travels, a node that loses volume between its two
+sides, a stage that quietly carries less than the one before it, a printed
+number that no longer matches the bar beside it, and a dark variant edited by
+hand until it no longer matches the light one.
+
+The later cases attack the checker rather than the figure. A checker that cannot
+see a shape reports success, and success is indistinguishable from a clean file —
+so a path it cannot parse, a ribbon attached to nothing, node bars outside the
+size window, a shipped variant that has gone missing, and a reference code sample
+that no longer matches the example all have to be findings, and each is tested
+here.
+
+Usage: python3 scripts/test-verify-sankey.py
+Exit: 0 all pass, 1 a case failed.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CHECKER = ROOT / "scripts/verify-sankey.py"
+ASSETS = ROOT / "skills/diagram-design/assets"
+GOOD = ASSETS / "example-sankey.html"
+REFERENCE = ROOT / "skills/diagram-design/references/type-sankey.md"
+
+# The checker's findings contain em dashes. Without this the child writes them
+# in the Windows locale codepage while the parent decodes UTF-8, and the test
+# dies on a decode error that has nothing to do with the case under test. CI
+# already sets this globally; pinning it here keeps a local run honest too.
+CHILD_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+
+
+def invoke(argv: list[str]) -> tuple[int, str]:
+    result = subprocess.run(
+        argv, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", env=CHILD_ENV,
+    )
+    return result.returncode, (result.stdout or "") + (result.stderr or "")
+
+
+def run(*paths: Path) -> tuple[int, str]:
+    return invoke([sys.executable, str(CHECKER), *(str(p) for p in paths)])
+
+
+def write(directory: Path, name: str, source: str) -> Path:
+    path = directory / name
+    path.write_text(source, encoding="utf-8")
+    return path
+
+
+def case(
+    failures: list[str],
+    directory: Path,
+    name: str,
+    source: str,
+    original: str,
+    expect: str,
+    describe: str,
+) -> None:
+    """Run one mutation: it must be a real edit, and it must be rejected."""
+    if source == original:
+        failures.append(f"could not build the {name} fixture (anchor moved)")
+        return
+    code, output = run(write(directory, f"{name}.html", source))
+    if code == 0:
+        failures.append(f"{describe} was accepted")
+    elif expect not in output:
+        failures.append(f"{describe} was reported without the expected reason: {output.strip()}")
+    else:
+        print(f"OK: {describe} is rejected")
+
+
+def main() -> int:
+    source = GOOD.read_text(encoding="utf-8")
+    failures: list[str] = []
+
+    with tempfile.TemporaryDirectory() as raw:
+        directory = Path(raw)
+
+        # 1. The shipped example must pass untouched.
+        code, output = run(GOOD)
+        if code != 0:
+            failures.append(f"clean example was rejected: {output.strip()}")
+        else:
+            print("OK: the shipped sankey passes")
+
+        # 2. Narrow one end of a ribbon. The 3,120-session ribbon into Lost arrives
+        #    10px thinner than it left — invisible by eye across a 232px span,
+        #    because a reader has no reference width to compare it against.
+        case(
+            failures, directory, "tapered",
+            source.replace(
+                'C 636,334 636,326 752,326 L 752,404',
+                'C 636,334 636,326 752,326 L 752,394',
+            ),
+            source, "change in width",
+            "a ribbon that narrows along its run",
+        )
+
+        # 3. Break conservation at a node while keeping the ribbon's own width
+        #    constant: the payment node then takes in 102px and puts out
+        #    92px, and nothing about the picture looks wrong.
+        case(
+            failures, directory, "leaky-node",
+            source.replace(
+                'L 752,326 C 636,326 636,318 520,318 Z',
+                'L 752,316 C 636,316 636,308 520,308 Z',
+            ),
+            source, "unaccounted for",
+            "a node that puts out less than it takes in",
+        )
+
+        # 4. Shrink the last node so the final stage carries less than the three
+        #    before it. This is the mutation that justifies the stage-total check
+        #    existing separately from the per-node one.
+        case(
+            failures, directory, "stage",
+            source.replace(
+                '<rect x="752" y="200" width="8" height="204"',
+                '<rect x="752" y="200" width="8" height="184"',
+            ),
+            source, "every stage of a sankey",
+            "a stage carrying less than the stage before it",
+        )
+
+        # 5. Change a printed value and leave the geometry alone. The figure is
+        #    then internally consistent and still lying.
+        case(
+            failures, directory, "mislabelled",
+            source.replace(">8,160 · 68%<", ">6,160 · 68%<"),
+            source, "off the scale",
+            "a node labelled with a value its height does not draw",
+        )
+
+        # 6. Move one Bezier control onto the target's x. Every endpoint stays
+        #    exactly where it was, the width is unchanged, and conservation still
+        #    balances — but the control now coincides with the endpoint, B'(1)
+        #    vanishes, and the ribbon skews into its node bar. Nothing else here
+        #    reads the control points, so nothing else would catch it.
+        case(
+            failures, directory, "slanted",
+            source.replace(
+                'd="M 520,80 C 636,80 636,88 752,88',
+                'd="M 520,80 C 636,80 752,88 752,88',
+            ),
+            source, "meets its node bar at a slant",
+            "a ribbon whose control point collapses onto its endpoint",
+        )
+
+        # 7. A path this checker cannot read must be reported, never skipped.
+        case(
+            failures, directory, "unreadable",
+            source.replace(
+                'M 520,334 C 636,334 636,326 752,326 L 752,404 C 636,404 636,412 520,412 Z',
+                'M 520,334 L 752,326 L 752,404 L 520,412 Z',
+            ),
+            source, "not a readable ribbon",
+            "a path the checker cannot parse as a ribbon",
+        )
+
+        # 7. Detach a ribbon from the node it leaves. It still renders, and it is
+        #    counted in no node's balance — so it has to be reported, not skipped.
+        case(
+            failures, directory, "unattached",
+            source.replace('d="M 520,334 C 636,334', 'd="M 560,334 C 636,334'),
+            source, "touches nothing",
+            "a ribbon that leaves from no node bar",
+        )
+
+        # 8. Widen every node bar past the window the parser recognises. The
+        #    checker then sees ribbons and no nodes, and must say it checked
+        #    nothing rather than exit clean.
+        case(
+            failures, directory, "no-bars",
+            source.replace('width="8" height=', 'width="20" height='),
+            source, "Nothing here could be checked",
+            "a file whose node bars the parser cannot see",
+        )
+
+        # 8b. Strip every ribbon. Eleven node bars remain, so the file still looks
+        #     like a sankey — but there is no flow left at all, and every
+        #     conservation check would pass on it vacuously.
+        case(
+            failures, directory, "no-ribbons",
+            "\n".join(l for l in source.splitlines() if '<path d="M ' not in l),
+            source, "carries no flow",
+            "a figure with node bars but no ribbons",
+        )
+
+        # 8c. Move a ribbon with a transform instead of editing its coordinates.
+        #     Everything this checker reads is still correct; what renders is
+        #     not. The same trick works with a clip path, a mask, or display:none,
+        #     and it defeats all five checks at once — so a sankey using any of
+        #     them is refused rather than certified. A checker that cannot see
+        #     what renders must say so, not pass.
+        for name, mutation in (
+            ("transformed", ('<path d="M 520,80', '<path transform="translate(0 16) scale(1 0.8)" d="M 520,80')),
+            ("clipped", ('<path d="M 520,334', '<path clip-path="url(#c)" d="M 520,334')),
+        ):
+            case(
+                failures, directory, name,
+                source.replace(mutation[0], mutation[1], 1),
+                source, "without changing the coordinates this checker reads",
+                f"a ribbon moved by {'a transform' if name == 'transformed' else 'a clip path'}",
+            )
+
+        # 9. Both polarities of the cross-variant check. --all reads the asset
+        #    directory, so the variants are copied out, mutated, and checked
+        #    against a checker pointed at the copy.
+        sandbox = directory / "variants"
+        (sandbox / "skills/diagram-design/assets").mkdir(parents=True)
+        (sandbox / "skills/diagram-design/references").mkdir(parents=True)
+        (sandbox / "scripts").mkdir()
+        shutil.copy(CHECKER, sandbox / "scripts/verify-sankey.py")
+        shutil.copy(REFERENCE, sandbox / "skills/diagram-design/references" / REFERENCE.name)
+        for variant in sorted(ASSETS.glob("example-sankey*.html")):
+            shutil.copy(variant, sandbox / "skills/diagram-design/assets" / variant.name)
+
+        sandboxed = [sys.executable, str(sandbox / "scripts/verify-sankey.py"), "--all"]
+        code, output = invoke(sandboxed)
+        if code != 0:
+            failures.append(f"untouched variants were rejected: {output.strip()}")
+        else:
+            print("OK: the three shipped variants agree on geometry")
+
+        dark = sandbox / "skills/diagram-design/assets/example-sankey-dark.html"
+        original_dark = dark.read_text(encoding="utf-8")
+        nudged = original_dark.replace(
+            '<rect x="752" y="200" width="8" height="204"',
+            '<rect x="752" y="300.71" width="8" height="97.29"',
+        )
+        if nudged == original_dark:
+            failures.append("could not build the drifted-variant fixture (anchor moved)")
+        else:
+            dark.write_text(nudged, encoding="utf-8")
+            code, output = invoke(sandboxed)
+            if code == 0:
+                failures.append("a dark variant whose geometry drifted was accepted")
+            elif "geometry differs" not in output:
+                failures.append(f"drifted variant reported without a geometry finding: {output.strip()}")
+            else:
+                print("OK: a variant edited out of step with the others is rejected")
+            dark.write_text(original_dark, encoding="utf-8")
+
+        # 10. Drift the reference doc's element pattern away from the shipped
+        #     example. Nothing renders a code sample, so this is the one piece of
+        #     geometry that can rot in total silence — and it is exactly what the
+        #     next contributor copies.
+        doc = sandbox / "skills/diagram-design/references" / REFERENCE.name
+        original_doc = doc.read_text(encoding="utf-8")
+        drifted = original_doc.replace('<rect x="512" y="216"', '<rect x="512" y="214"')
+        if drifted == original_doc:
+            failures.append("could not build the drifted-sample fixture (anchor moved)")
+        else:
+            doc.write_text(drifted, encoding="utf-8")
+            code, output = invoke(sandboxed)
+            if code == 0:
+                failures.append("a reference sample that no longer matches the example was accepted")
+            elif "Paste a real excerpt" not in output:
+                failures.append(f"drifted sample reported without an excerpt finding: {output.strip()}")
+            else:
+                print("OK: a reference sample drifting from the example is rejected")
+            doc.write_text(original_doc, encoding="utf-8")
+
+        # 11. Remove a shipped variant. --all must not read two files, find
+        #     nothing wrong, and call that a pass.
+        (sandbox / "skills/diagram-design/assets" / "example-sankey-full.html").unlink()
+        code, output = invoke(sandboxed)
+        if code == 0:
+            failures.append("--all passed with a shipped variant missing")
+        elif "expects the three shipped variants" not in output:
+            failures.append(f"missing variant reported without the expected reason: {output.strip()}")
+        else:
+            print("OK: --all refuses to run with a shipped variant missing")
+
+    for failure in failures:
+        print(f"FAIL: {failure}")
+    if failures:
+        print(f"\n{len(failures)} case(s) failed.")
+        return 1
+    print("\nAll sankey checker cases passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
