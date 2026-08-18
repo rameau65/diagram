@@ -517,6 +517,29 @@ def main() -> int:
             else:
                 print(f"OK: fill={colour!r} reads as {'visible' if visible else 'invisible'}")
 
+        # 8q. The dash pattern, both polarities. "Non-empty" is not the test:
+        #     an invalid or all-zero dasharray makes the browser drop the
+        #     property and draw a SOLID line, so it renders exactly like no
+        #     dash at all and is not the form the reference permits.
+        for dash, dashed in (
+            ("4 3", True), ("4,3", True), ("2", True), ("4px 3px", True),
+            ("banana", False), ("0", False), ("0 0", False),
+            ("none", False), ("-4 3", False),
+        ):
+            frag = (f'<path d="M 520,176 L 752,88" fill="none" stroke="#2d3142" '
+                    f'stroke-width="1" stroke-dasharray="{dash}"/>')
+            fixture = source.replace(anchor, "      " + frag + "\n" + anchor, 1)
+            if fixture == source:
+                failures.append("could not build the dash fixture (anchor moved)")
+                continue
+            code, output = run(write(directory, "dash.html", fixture))
+            if dashed and code != 0:
+                failures.append(f"stroke-dasharray={dash!r} is a real dash but was rejected: {output.strip()[:150]}")
+            elif not dashed and code == 0:
+                failures.append(f"stroke-dasharray={dash!r} renders solid but was exempted")
+            else:
+                print(f"OK: stroke-dasharray={dash!r} reads as {'dashed' if dashed else 'solid'}")
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.

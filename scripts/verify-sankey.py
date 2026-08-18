@@ -352,6 +352,30 @@ def paints_a_fill(attrs: dict) -> tuple[bool | None, str | None]:
     return True, None
 
 
+def is_dashed(value: str) -> bool:
+    """Whether a stroke-dasharray actually produces a dashed line.
+
+    "Non-empty" is not the test. An invalid pattern makes the browser drop the
+    property and draw a SOLID line, and so does an all-zero one - so
+    `stroke-dasharray="banana"`, `"0"`, `"0 0"`, `"none"` and a negative dash
+    all render exactly like no dash at all. Per SVG: every value must be a
+    non-negative length, and at least one must be positive.
+    """
+    tokens = [t for t in re.split(r"[,\s]+", value.strip()) if t]
+    if not tokens:
+        return False
+    positive = False
+    for token in tokens:
+        parsed = LENGTH_RE.match(token)
+        if not parsed:
+            return False
+        length = float(parsed.group("number"))
+        if length < 0:
+            return False
+        positive = positive or length > 0
+    return positive
+
+
 def is_non_volume_path(attrs: dict) -> bool:
     """The one non-ribbon path the reference permits: dashed, hairline, unfilled.
 
@@ -363,7 +387,7 @@ def is_non_volume_path(attrs: dict) -> bool:
     """
     if attrs.get("fill", "").strip().lower() != "none":
         return False
-    if not attrs.get("stroke-dasharray", "").strip():
+    if not is_dashed(attrs.get("stroke-dasharray", "")):
         return False
     width, _ = stroke_width_px(attrs)
     return width is not None and width <= NON_VOLUME_MAX_STROKE
