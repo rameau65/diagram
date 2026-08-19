@@ -94,7 +94,7 @@ python3 scripts/test-plugin-package.py \
   && python3 scripts/verify-dumbbell.py \
   && python3 scripts/test-verify-dumbbell.py \
   && python3 scripts/verify-slopegraph.py --all \
-  && python3 scripts/test-verify-slopegraph.py
+  && python3 scripts/test-verify-slopegraph.py \
   && python3 scripts/verify-sankey.py --all \
   && python3 scripts/test-verify-sankey.py
 ```

@@ -190,11 +190,6 @@ COMMAND_RE = re.compile(r"[A-Za-z]")
 # because a checker that silently parses nothing is worse than no checker.
 RIBBON_COMMANDS = ["M", "C", "L", "C", "Z"]
 RIBBON_COORDS = 16
-RECT_RE = re.compile(
-    r'<rect\b[^>]*?\bx="(?P<x>' + NUMBER + r')"\s+y="(?P<y>' + NUMBER + r')"\s+'
-    r'width="(?P<w>' + NUMBER + r')"\s+height="(?P<h>' + NUMBER + r')"',
-    re.IGNORECASE,
-)
 TEXT_RE = re.compile(r"<text\b(?P<attrs>[^>]*)>(?P<body>.*?)</text>", re.IGNORECASE | re.DOTALL)
 # Reading attributes with a `name="value"` shape looked fine and was wrong four
 # ways at once, each of which turns EVERY guard below into a no-op without
@@ -530,14 +525,36 @@ def contained(top: float, bottom: float, bar: Bar) -> bool:
 
 
 def parse_bars(source: str) -> list[Bar]:
+    """The node bars, read through the same attribute scan as everything else.
+
+    This used to be its own regex requiring bare digits in a fixed attribute
+    order, which meant `width="8px"` - a perfectly ordinary SVG length, and one
+    `certify_readable` accepts - silently produced no bar at all, and the figure
+    was then rejected for having too few. Two parsers for one value is the same
+    fault this file has now been fixed for four times, so there is one.
+
+    A bar that paints no fill is not a bar. `paints_a_fill` was already applied
+    to ribbons for exactly this reason - a shape that occupies the arithmetic
+    without occupying the page - and a node bar lies the same way: conservation
+    balances, the stage totals agree, and the reader sees a column that is not
+    there.
+    """
     bars: list[Bar] = []
-    for m in RECT_RE.finditer(source):
-        x, y, w, h = (float(m.group(k)) for k in ("x", "y", "w", "h"))
+    for tag, attrs, offset in elements(source):
+        if tag != "rect":
+            continue
+        painted, _why = paints_a_fill(attrs)
+        if painted is False:
+            continue                      # invisible: not a bar, and not measured
+        box = [_length(attrs.get(k)) for k in ("x", "y", "width", "height")]
+        if any(v is None for v in box):
+            continue
+        x, y, w, h = box
         if not (BAR_MIN_W <= w <= BAR_MAX_W) or h < BAR_MIN_H:
             continue
         if y < BAND_TOP or y + h > BAND_BOTTOM:
             continue
-        bars.append(Bar(x, y, w, h, m.start()))
+        bars.append(Bar(x, y, w, h, offset))
     return bars
 
 

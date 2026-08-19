@@ -764,6 +764,55 @@ def main() -> int:
             ):
                 case(failures, directory, name, mutated, source, expect, describe)
 
+        # 8v. The node bar, both polarities — the same two rules that were
+        #     already true of ribbons, arriving late because they had only ever
+        #     been applied to ribbons.
+        #
+        #     A bar that paints no fill occupies the arithmetic without
+        #     occupying the page: conservation balances, the stage totals agree,
+        #     and the reader sees a column that is not there. And a bar written
+        #     `width="8px"` is an ordinary SVG length that the file's own
+        #     allowlist accepts — it used to produce no bar at all, and the
+        #     figure was then rejected for having too few. One value, two
+        #     parsers, disagreeing.
+        BAR = ('<rect x="752" y="200" width="8" height="204" rx="2" '
+               'fill="#2d3142"/>')
+        if BAR not in source:
+            failures.append("could not build the node-bar fixtures (bar anchor moved)")
+        else:
+            def rebar(old, new):
+                return source.replace(BAR, BAR.replace(old, new, 1), 1)
+
+            for name, mutated, reject, describe in (
+                ("bar-nofill", rebar('fill="#2d3142"', 'fill="none"'), True,
+                 "a node bar that paints no fill"),
+                ("bar-transparent", rebar('fill="#2d3142"', 'fill="transparent"'), True,
+                 "a node bar painted transparent"),
+                ("bar-alpha-zero", rebar('fill="#2d3142"', 'fill="rgba(45,49,66,0)"'), True,
+                 "a node bar whose fill alpha is zero"),
+                ("bar-fill-opacity", rebar('fill="#2d3142"',
+                                           'fill="#2d3142" fill-opacity="0"'), True,
+                 "a node bar with a zero fill-opacity"),
+                ("bar-unit-width", rebar('width="8"', 'width="8px"'), False,
+                 "a node bar width carrying a unit"),
+                ("bar-unit-height", rebar('height="204"', 'height="204px"'), False,
+                 "a node bar height carrying a unit"),
+                ("bar-signed", rebar('width="8"', 'width="+8"'), False,
+                 "a node bar width carrying a sign"),
+                ("bar-unit-origin", rebar('x="752" y="200"', 'x="752px" y="200px"'), False,
+                 "node bar coordinates carrying units"),
+            ):
+                if mutated == source:
+                    failures.append(f"could not build the {name} fixture (anchor moved)")
+                    continue
+                code, output = run(write(directory, f"{name}.html", mutated))
+                if reject and code == 0:
+                    failures.append(f"{describe} was accepted")
+                elif not reject and code != 0:
+                    failures.append(f"{describe} was rejected: {output.strip()[:160]}")
+                else:
+                    print(f"OK: {describe} reads the way it renders")
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.
