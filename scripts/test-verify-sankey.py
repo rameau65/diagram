@@ -34,6 +34,7 @@ CHECKER = ROOT / "scripts/verify-sankey.py"
 ASSETS = ROOT / "skills/diagram-design/assets"
 GOOD = ASSETS / "example-sankey.html"
 REFERENCE = ROOT / "skills/diagram-design/references/type-sankey.md"
+RIBBON_ANCHOR = '<path d="M 520,80 C 636,80 636,88 752,88'
 
 # The checker's findings contain em dashes. Without this the child writes them
 # in the Windows locale codepage while the parent decodes UTF-8, and the test
@@ -80,6 +81,18 @@ def case(
         failures.append(f"{describe} was reported without the expected reason: {output.strip()}")
     else:
         print(f"OK: {describe} is rejected")
+
+
+def refill(source_text: str, colour: str) -> str:
+    """Repaint the first ribbon. Its fill is the volume, so this is the value
+    every conservation sum is measured against."""
+    return source_text.replace('fill="rgba(235,108,54,0.16)"', f'fill="{colour}"', 1)
+
+
+def onribbon(source_text: str, extra: str) -> str:
+    """Add an attribute to the first ribbon, leaving every coordinate alone."""
+    return source_text.replace(
+        RIBBON_ANCHOR, f'<path {extra} ' + RIBBON_ANCHOR[len("<path "):], 1)
 
 
 def main() -> int:
@@ -525,6 +538,14 @@ def main() -> int:
             ("4 3", True), ("4,3", True), ("2", True), ("4px 3px", True),
             ("banana", False), ("0", False), ("0 0", False),
             ("none", False), ("-4 3", False),
+            # A unit decides whether the DECLARATION survives, and that is a
+            # different question from what it measures. em and % resolve
+            # against things this checker never sees, but their sign still
+            # settles positivity, so they dash. "foo" is not a unit at all:
+            # the browser drops the property and draws the solid line this
+            # form exists to be distinguished from.
+            ("4em 3em", True), ("4% 3%", True),
+            ("4foo 3foo", False), ("4 3foo", False),
         ):
             frag = (f'<path d="M 520,176 L 752,88" fill="none" stroke="#2d3142" '
                     f'stroke-width="1" stroke-dasharray="{dash}"/>')
@@ -589,6 +610,54 @@ def main() -> int:
         ):
             case(failures, directory, name, mutated, source,
                  "can set a paint property", why)
+
+        # 8t. Values a browser CLAMPS or resolves to nothing. This is one
+        #     defect wearing three attribute names, and it was found three
+        #     times because each fix landed on whichever name was in front of
+        #     it. CSS clamps an <alpha-value> to [0,1], so a negative alpha
+        #     renders fully transparent while its authored text still reads as
+        #     a colour — a ribbon that balances the arithmetic and leaves a
+        #     hole in the picture. And zero has more spellings than the regex
+        #     that used to match it: `0` and `0.0` were caught, `.0`, `+0`,
+        #     `0e5`, `0%` and every negative were not.
+        for name, mutated, reject, describe in (
+            ("alpha-neg", refill(source, "rgb(235 108 54 / -0.5)"), True,
+             "a fill alpha CSS clamps to zero"),
+            ("alpha-negpct", refill(source, "rgb(235 108 54 / -50%)"), True,
+             "a percentage fill alpha CSS clamps to zero"),
+            ("alpha-over", refill(source, "rgb(235 108 54 / 200%)"), False,
+             "an alpha above 1, which clamps to 1 and still paints"),
+            ("fo-neg", onribbon(source, 'fill-opacity="-0.5"'), True,
+             "a fill-opacity CSS clamps to zero"),
+            ("fo-ok", onribbon(source, 'fill-opacity="0.9"'), False,
+             "an ordinary fill-opacity"),
+            ("op-plain", onribbon(source, 'opacity="0"'), True,
+             "the one spelling of zero opacity the old pattern caught"),
+            ("op-pct", onribbon(source, 'opacity="0%"'), True,
+             "zero opacity written as a percentage"),
+            ("op-dot", onribbon(source, 'opacity=".0"'), True,
+             "zero opacity written without its leading digit"),
+            ("op-plus", onribbon(source, 'opacity="+0"'), True,
+             "zero opacity written with a sign"),
+            ("op-exp", onribbon(source, 'opacity="0e5"'), True,
+             "zero opacity written in exponent form"),
+            ("op-neg", onribbon(source, 'opacity="-1"'), True,
+             "a negative opacity, which clamps to zero"),
+            ("op-junk", onribbon(source, 'opacity="banana"'), True,
+             "an opacity that is not a number"),
+            ("op-live", onribbon(source, 'opacity="0.55"'), False,
+             "an ordinary opacity, which must still pass"),
+        ):
+            if mutated == source:
+                failures.append(f"could not build the {name} fixture (anchor moved)")
+                continue
+            code, output = run(write(directory, f"{name}.html", mutated))
+            if reject and code == 0:
+                failures.append(f"{describe} was accepted")
+            elif not reject and code != 0:
+                failures.append(f"{describe} was rejected: {output.strip()[:160]}")
+            else:
+                print(f"OK: {describe} reads the way it renders")
 
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked

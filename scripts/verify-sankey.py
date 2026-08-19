@@ -107,6 +107,7 @@ PATH_RE = re.compile(r"<path\b(?P<attrs>[^>]*)>", re.IGNORECASE)
 STYLED_GEOMETRY_RE = re.compile(r"<(?P<tag>path|rect|svg|g)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
 # The two places stroke-width can reach geometry without appearing on it.
 STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>(?P<css>.*?)</style>", re.IGNORECASE | re.DOTALL)
+ANY_ELEMENT_RE = re.compile(r"<(?P<tag>[a-z][\w:.-]*)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
 CONTAINER_RE = re.compile(r"<(?P<tag>svg|g)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
 # Properties that decide whether a shape renders, and how wide. Any of them can
 # reach a ribbon from a stylesheet or an ancestor without appearing on the ribbon
@@ -138,6 +139,17 @@ PX_PER_UNIT = {
     "": 1.0, "px": 1.0, "pt": 96 / 72, "pc": 16.0,
     "in": 96.0, "cm": 96 / 2.54, "mm": 96 / 25.4, "q": 96 / 101.6,
 }
+# Whether a dash pattern survives is a different question from what it measures.
+# A browser drops `stroke-dasharray` whole if any component is not a valid
+# length, and draws a solid line - but where every unit IS valid, the sign of
+# the number settles positivity on its own, whatever the unit later resolves
+# to. So the dash test needs VALIDITY across the whole CSS length set, not
+# resolvability across the absolute subset above: `4em 3em` and `4% 3%` do
+# genuinely dash, and `4foo 3foo` renders as the solid line this form is not.
+CSS_LENGTH_UNITS = frozenset((
+    "", "%", "px", "pt", "pc", "in", "cm", "mm", "q",
+    "em", "ex", "ch", "rem", "vw", "vh", "vmin", "vmax",
+))
 NUMBER_RE = re.compile(NUMBER)
 COMMAND_RE = re.compile(r"[A-Za-z]")
 # The canonical ribbon: a move, a cubic down one edge, a straight end cap, a
@@ -188,19 +200,19 @@ OPAQUE_CONSTRUCTS = (
     (re.compile(r"\bmask\s*=", re.IGNORECASE), "a mask"),
     (re.compile(r"\bdisplay\s*[:=]\s*[\"']?\s*none", re.IGNORECASE), "a hidden element"),
     (re.compile(r"\bvisibility\s*[:=]\s*[\"']?\s*hidden", re.IGNORECASE), "a hidden element"),
-    (re.compile(r"\bopacity\s*=\s*[\"']0(?:\.0+)?[\"']", re.IGNORECASE),
-     "a fully transparent element"),
 )
 # Self-test at import: a pattern that cannot match is a check that does not
-# exist, and it fails open. That already happened once here - an escaping slip
-# turned every \b into a literal backspace and four of the six patterns quietly
-# stopped matching anything.
-for _pattern, _what in OPAQUE_CONSTRUCTS:
-    if "\b" in _pattern.pattern:
-        raise SystemExit(
-            f"verify-sankey.py: the {_what!r} pattern holds a literal backspace - "
-            f"a raw string was lost and this check would never fire"
-        )
+# exist, and it fails open. That has now happened twice - an escaping slip
+# turns every \b into a literal backspace, and the first version of this
+# guard only looked at the six patterns named at the time, so the seventh
+# inherited the bug. So the test is over the SOURCE, not over a list someone
+# has to remember to extend.
+if chr(8) in Path(__file__).read_text(encoding="utf-8"):
+    raise SystemExit(
+        "verify-sankey.py contains a literal backspace: a \\b was written "
+        "through a shell that ate an escape level, and every pattern using one "
+        "has silently stopped matching. Rebuild the pattern with chr(92)."
+    )
 
 
 def line_of(source: str, offset: int) -> int:
@@ -325,11 +337,33 @@ def fill_alpha(value: str) -> tuple[float | None, str | None]:
     if token is None:
         return None, None                           # no alpha given: opaque
 
-    parsed = ALPHA_TOKEN_RE.match(token)
-    if not parsed:
+    alpha, why = alpha_value(token)
+    if why:
         return None, f"{value!r} has an alpha this checker cannot read"
+    return alpha, None
+
+
+def alpha_value(raw: str) -> tuple[float | None, str | None]:
+    """A CSS <alpha-value> as the browser resolves it, or a reason it cannot be.
+
+    The ONE place an alpha becomes a number, because there were three and each
+    had learned a different half of the grammar. Two rules, and both are what
+    the browser does rather than what the text says:
+
+    - a percentage is the number over 100, so `50%` and `0.5` are one value;
+    - the result is CLAMPED to [0, 1]. This is the half that bites. `-0.5`
+      renders as 0 - fully transparent - so a ribbon painted that way is a gap
+      in the flow while its authored text still reads as a colour with an
+      alpha. Taking -0.5 to mean "not zero, therefore visible" certifies a
+      figure with a hole in it. Above 1 clamps to 1 and is merely redundant.
+    """
+    parsed = ALPHA_TOKEN_RE.match(raw.strip())
+    if not parsed:
+        return None, f"{raw!r} is not a number this checker can read"
     alpha = float(parsed.group("number"))
-    return (alpha / 100 if parsed.group("pct") else alpha), None
+    if parsed.group("pct"):
+        alpha /= 100
+    return max(0.0, min(1.0, alpha)), None
 
 
 def paints_a_fill(attrs: dict) -> tuple[bool | None, str | None]:
@@ -353,11 +387,10 @@ def paints_a_fill(attrs: dict) -> tuple[bool | None, str | None]:
 
     raw = attrs.get("fill-opacity", "").strip()
     if raw:
-        parsed = ALPHA_TOKEN_RE.match(raw)
-        if not parsed:
+        opacity, why = alpha_value(raw)
+        if why:
             return None, f"fill-opacity={raw!r} is not a number"
-        opacity = float(parsed.group("number"))
-        if (opacity / 100 if parsed.group("pct") else opacity) == 0:
+        if opacity == 0:
             return False, None
     return True, None
 
@@ -379,6 +412,8 @@ def is_dashed(value: str) -> bool:
         parsed = LENGTH_RE.match(token)
         if not parsed:
             return False
+        if parsed.group("unit").lower() not in CSS_LENGTH_UNITS:
+            return False              # invalid unit: the whole declaration goes
         length = float(parsed.group("number"))
         if length < 0:
             return False
@@ -528,6 +563,31 @@ def check(path: Path) -> list[str]:
                 f"what renders without changing the coordinates this checker reads — "
                 f"every check below could pass on a figure that draws something else. "
                 f"Lay sankey geometry out in absolute coordinates instead"
+            )
+    # `opacity` belongs with those, but it cannot be a pattern in that table:
+    # zero has more spellings than a regex should be asked to hold, and the
+    # previous one matched `0` and `0.0` while `.0`, `+0`, `0e5`, `0%` and any
+    # negative all sailed past it into a figure with an invisible ribbon still
+    # counted as flow. Same lesson as the lengths and the colours, for the
+    # third time: parse the value the browser parses, do not match the forms
+    # this file happens to use. Any element, because a node bar or a label
+    # turned invisible is the same class of lie as a ribbon.
+    for m in ANY_ELEMENT_RE.finditer(source):
+        raw = dict(ATTR_RE.findall(m.group("attrs"))).get("opacity")
+        if raw is None:
+            continue
+        opacity, why = alpha_value(raw)
+        if why:
+            findings.append(
+                f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> has "
+                f"opacity={raw!r}, which is not a number this checker can read"
+            )
+        elif opacity == 0:
+            findings.append(
+                f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> is "
+                f"fully transparent (opacity={raw!r}), so it renders as nothing while "
+                f"every coordinate this checker reads stays correct — an invisible "
+                f"ribbon still balances, and an invisible node bar still measures"
             )
     # Same principle, one level down, over every element that can paint or be
     # painted through: nothing here may carry a `style` or a `class`. Either can
