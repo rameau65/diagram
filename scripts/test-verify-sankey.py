@@ -545,7 +545,17 @@ def main() -> int:
             # the browser drops the property and draws the solid line this
             # form exists to be distinguished from.
             ("4em 3em", True), ("4% 3%", True),
-            ("4foo 3foo", False), ("4 3foo", False),
+            ("4foo 3foo", False), ("4 3foo", False), ("4bar", False),
+            # One review round later, the correction for `4foo` had been
+            # hand-listed and rejected fifteen REAL units. So both edges of
+            # the set are pinned here: one unit from each CSS Values 4
+            # family, the uppercase spellings, and the invalid control.
+            ("4cap 3cap", True), ("4lh 3lh", True), ("4ic 3ic", True),
+            ("4rex 3rex", True), ("4rlh 3rlh", True), ("4ric 3ric", True),
+            ("4vi 3vi", True), ("4vb 3vb", True), ("4dvh 3dvh", True),
+            ("4svw 3svw", True), ("4lvmin 3lvmin", True),
+            ("4cqw 3cqw", True), ("4cqmin 3cqmin", True),
+            ("4CAP 3CAP", True), ("4Q 3Q", True),
         ):
             frag = (f'<path d="M 520,176 L 752,88" fill="none" stroke="#2d3142" '
                     f'stroke-width="1" stroke-dasharray="{dash}"/>')

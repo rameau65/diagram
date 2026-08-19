@@ -146,10 +146,28 @@ PX_PER_UNIT = {
 # to. So the dash test needs VALIDITY across the whole CSS length set, not
 # resolvability across the absolute subset above: `4em 3em` and `4% 3%` do
 # genuinely dash, and `4foo 3foo` renders as the solid line this form is not.
-CSS_LENGTH_UNITS = frozenset((
-    "", "%", "px", "pt", "pc", "in", "cm", "mm", "q",
-    "em", "ex", "ch", "rem", "vw", "vh", "vmin", "vmax",
-))
+#
+# Built from the structure CSS Values 4 gives them rather than hand-listed,
+# because hand-listing overshot in both directions inside two review rounds:
+# first `4foo` was accepted as a dash, then the correction rejected `4cap`,
+# `4lh`, `4dvh`, `4cqw` and eleven other real units. The stems below are the
+# spec's own families (§5.1.1 font-relative, §5.1.2 viewport-relative with its
+# four viewport-size prefixes, §5.1.3 container-relative, §5.2 absolute).
+#
+# When CSS adds a unit this list will be stale, and the failure mode of that
+# staleness is a REJECTION naming the unit it did not know - loud, and one line
+# to fix. That is the right way round for a gate; the other way round is a
+# silent pass.
+_VIEWPORT_AXES = ("vw", "vh", "vi", "vb", "vmin", "vmax")
+CSS_LENGTH_UNITS = frozenset(
+    ("", "%")
+    + ("cm", "mm", "q", "in", "pc", "pt", "px")                       # absolute
+    + ("em", "rem", "ex", "rex", "cap", "rcap",                       # font-relative
+       "ch", "rch", "ic", "ric", "lh", "rlh")
+    + tuple(prefix + axis                                             # viewport-relative
+            for prefix in ("", "s", "l", "d") for axis in _VIEWPORT_AXES)
+    + tuple("cq" + axis[1:] for axis in _VIEWPORT_AXES)               # container-relative
+)
 NUMBER_RE = re.compile(NUMBER)
 COMMAND_RE = re.compile(r"[A-Za-z]")
 # The canonical ribbon: a move, a cubic down one edge, a straight end cap, a
