@@ -113,7 +113,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ASSET_DIR = ROOT / "skills/diagram-design/assets"
 
-NUMBER = r"-?\d+(?:\.\d+)?"
 PATH_RE = re.compile(r"<path\b(?P<attrs>[^>]*)>", re.IGNORECASE)
 # Every element that can paint, or be inherited from. One list, because splitting
 # it - geometry may not carry style/class, containers may not carry the paint
@@ -129,6 +128,18 @@ CONTAINER_RE = re.compile(r"<(?P<tag>svg|g)\b(?P<attrs>[^>]*)>", re.IGNORECASE)
 # the same two routes one review later. So the rule is the property set, not the
 # property: none of these may be declared anywhere this checker cannot read them.
 INDIRECT_PAINT_PROPS = ("stroke-width", "fill", "fill-opacity", "opacity")
+# The SVG number grammar, written once and used everywhere a number is read:
+# path coordinates, lengths and alphas. It has been written four times in this
+# file - once per reviewer - and each copy learned a different part of it. The
+# forms that keep getting missed are all legal and all mean what they look
+# like: ".75" is 0.75, "+1" is 1, "1.5e-1" is 0.15. A pattern built around the
+# spellings the shipped example happens to use rejects a contributor who writes
+# the same figure a different way, which is a gate failing at its actual job -
+# and worse, a leading-dot coordinate read by "-?\\d+" silently becomes a
+# DIFFERENT number rather than no number at all.
+SVG_NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+NUMBER = SVG_NUMBER
+
 # Alpha can be written five ways and this file got it wrong three times by
 # pattern-matching whichever one was in front of it. So: parse the colour's
 # STRUCTURE. Legacy rgba(r, g, b, a); modern rgb(r g b / a) with any function
@@ -137,13 +148,13 @@ INDIRECT_PAINT_PROPS = ("stroke-width", "fill", "fill-opacity", "opacity")
 # rather than assumed either way.
 HEX_COLOR_RE = re.compile(r"^#(?P<digits>[0-9a-f]+)$", re.IGNORECASE)
 FUNC_COLOR_RE = re.compile(r"^(?P<name>[a-z-]+)\(\s*(?P<args>.*?)\s*\)$", re.IGNORECASE | re.DOTALL)
-ALPHA_TOKEN_RE = re.compile(r"^(?P<number>[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?P<pct>%?)$")
+ALPHA_TOKEN_RE = re.compile(r"^(?P<number>" + SVG_NUMBER + r")(?P<pct>%?)$")
 # The SVG number grammar, not the subset this file happens to use. ".75", "+1"
 # and "1.5e-1" are all legal and all mean 0.75, 1 and 0.15 - writing a regex
 # around the forms in the shipped example rejects a contributor who writes the
 # same width a different way, which is a gate failing at its actual job.
 LENGTH_RE = re.compile(
-    r"^(?P<number>[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(?P<unit>[a-z%]*)$",
+    r"^(?P<number>" + SVG_NUMBER + r")\s*(?P<unit>[a-z%]*)$",
     re.IGNORECASE,
 )
 # Absolute units convert to px exactly (CSS Values 3). Relative ones resolve
@@ -182,8 +193,24 @@ CSS_LENGTH_UNITS = frozenset(
             for prefix in ("", "s", "l", "d") for axis in _VIEWPORT_AXES)
     + tuple("cq" + axis[1:] for axis in _VIEWPORT_AXES)               # container-relative
 )
-NUMBER_RE = re.compile(NUMBER)
-COMMAND_RE = re.compile(r"[A-Za-z]")
+NUMBER_RE = re.compile(SVG_NUMBER)
+# Numbers FIRST, because the alternative is what broke this: scanning for
+# [A-Za-z] independently reads the "e" of 5.2e2 as a path command, so a
+# conforming ribbon written in exponent form was rejected as unparseable.
+# Matching the number before the letter means an exponent is consumed as part
+# of the number it belongs to and never offered as a command.
+PATH_TOKEN_RE = re.compile(SVG_NUMBER + r"|[A-Za-z]")
+
+
+def path_tokens(d: str) -> tuple[list, list]:
+    """A path's commands and its coordinates, in one pass over the data."""
+    commands, numbers = [], []
+    for token in PATH_TOKEN_RE.findall(d):
+        if token.isalpha():
+            commands.append(token.upper())
+        else:
+            numbers.append(float(token))
+    return commands, numbers
 # The canonical ribbon: a move, a cubic down one edge, a straight end cap, a
 # cubic back along the other edge, close. Anything else in the figure is not a
 # ribbon - and a path that does not match is REPORTED rather than skipped,
@@ -576,8 +603,7 @@ def parse_ribbons(source: str, findings: list[str], name: str) -> list[Ribbon]:
     for m in PATH_RE.finditer(source):
         attrs = attributes(m.group("attrs"))
         d = attrs.get("d", "")
-        commands = [c.upper() for c in COMMAND_RE.findall(d)]
-        nums = [float(v) for v in NUMBER_RE.findall(d)]
+        commands, nums = path_tokens(d)
         if commands == RIBBON_COMMANDS and len(nums) == RIBBON_COORDS:
             paints, why = paints_a_fill(attrs)
             if why:
@@ -621,10 +647,15 @@ def attach_values(source: str, bars: list[Bar]) -> None:
     """Bind each bar to the value line printed in its own label block."""
     for m in TEXT_RE.finditer(source):
         attrs = attributes(m.group("attrs"))
-        try:
-            x, y = float(attrs["x"]), float(attrs["y"])
-        except (KeyError, ValueError):
-            continue
+        # Through the same length parser as everything else. This was a bare
+        # float() wrapped in `except ValueError: continue`, so a label written
+        # <text x="528px"> - legal SVG, rendering in exactly the same place -
+        # was silently dropped, and the bar it belonged to lost its printed
+        # value from validation while the file still passed.
+        x, why_x = length_px(attrs.get("x"))
+        y, why_y = length_px(attrs.get("y"))
+        if why_x or why_y or x is None or y is None:
+            continue          # unreadable coordinates are refused by certify_readable
         if attrs.get("text-anchor") in {"end", "middle"}:
             continue        # annotations and the source line, not node labels
         body = plain(m.group("body"))
@@ -710,6 +741,7 @@ SELECTOR_TOKEN_RE = re.compile(r"[a-z][\w-]*", re.IGNORECASE)
 RULE_RE = re.compile(r"(?P<selector>[^{}]+)\{(?P<body>[^{}]*)\}")
 CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 DEFS_BLOCK_RE = re.compile(r"<defs\b[^>]*>(?P<body>.*?)</defs>", re.IGNORECASE | re.DOTALL)
+GEOMETRIC_ATTRS = ("x", "y", "width", "height", "x1", "y1", "x2", "y2", "cx", "cy", "r")
 LEGEND_SWATCH = (16.0, 10.0)
 
 
@@ -757,6 +789,26 @@ def certify_readable(name: str, source: str) -> list[str]:
                                "own — a transform written without the word, rescaling "
                                "every ribbon under it while the coordinates stay as "
                                "authored")
+        # Every coordinate and size, read through the one length parser. These
+        # used to be read where they were needed - with a bare float() in one
+        # place, wrapped in `except ValueError: continue` - so `<text x="528px">`
+        # is legal SVG that renders exactly where it says, and the label was
+        # silently dropped from validation instead. A value this checker cannot
+        # read is a check it is not performing, and the file still passed.
+        full_bleed_size = (attrs.get("width", "").strip() == "100%"
+                           and attrs.get("height", "").strip() == "100%")
+        for geometric in GEOMETRIC_ATTRS:
+            raw_value = attrs.get(geometric)
+            if raw_value is None:
+                continue
+            if full_bleed_size and geometric in ("width", "height"):
+                continue                          # the paper, sized to its parent
+            _value, why_geom = length_px(raw_value)
+            if why_geom:
+                refuse(offset, f"<{tag}> has {geometric}={raw_value!r}, which this checker "
+                               f"cannot resolve: {why_geom}. Every check below is "
+                               f"arithmetic on these numbers")
+
         # A paint value this checker cannot read is refused rather than assumed
         # either way. Assuming it paints counts a shape that may not be there;
         # assuming it does not drops a shape that is. `parse_bars` and

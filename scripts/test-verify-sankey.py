@@ -859,6 +859,60 @@ def main() -> int:
             else:
                 print(f"OK: {describe} reads the way it renders")
 
+        # 8x. The SVG number grammar, in path data and in label coordinates.
+        #
+        #     `.75`, `+1` and `1.5e-1` are all legal and all mean what they look
+        #     like. The exponent form was REJECTED outright — not by the number
+        #     pattern but by the command scan, which read the `e` of `5.2e2` as
+        #     a path command — so a conforming ribbon was unparseable. And a
+        #     leading-dot coordinate is worse than a rejection: `-?\d+` matches
+        #     `75` inside `.75` and yields a different number rather than none.
+        #
+        #     The label half is the same fault one level over: `<text x="528px">`
+        #     renders in exactly the same place, and a bare float() on it threw,
+        #     was swallowed by `except ValueError: continue`, and dropped the bar
+        #     from value validation while the file still passed. The last case
+        #     proves the label is BOUND rather than merely tolerated.
+        D = ("M 520,80 C 636,80 636,88 752,88 L 752,184 "
+             "C 636,184 636,176 520,176 Z")
+        LABEL = '<text x="528" y="229"'
+        if D not in source or LABEL not in source:
+            failures.append("could not build the number fixtures (anchor moved)")
+        else:
+            exponent = ("M 5.2e2,8e1 C 6.36e2,8e1 6.36e2,8.8e1 7.52e2,8.8e1 "
+                        "L 7.52e2,1.84e2 C 6.36e2,1.84e2 6.36e2,1.76e2 5.2e2,1.76e2 Z")
+            signed = ("M +520,+80 C +636,+80 +636,+88 +752,+88 L +752,+184 "
+                      "C +636,+184 +636,+176 +520,+176 Z")
+            for name, mutated, reject, describe in (
+                ("num-exponent", source.replace(D, exponent, 1), False,
+                 "a ribbon whose coordinates are in exponent form"),
+                ("num-signed", source.replace(D, signed, 1), False,
+                 "a ribbon whose coordinates carry a leading plus"),
+                ("label-px", source.replace(LABEL, '<text x="528px" y="229"', 1), False,
+                 "a label coordinate carrying a unit"),
+                ("label-exponent", source.replace(LABEL, '<text x="5.28e2" y="229"', 1), False,
+                 "a label coordinate in exponent form"),
+                ("label-em", source.replace(LABEL, '<text x="33em" y="229"', 1), True,
+                 "a label coordinate in em, which resolves against a font"),
+                # The binding proof: falsify the value that this very label
+                # prints. If the unit-bearing label were being skipped rather
+                # than bound, this would pass exactly as it did before.
+                ("label-px-bound",
+                 source.replace(LABEL, '<text x="528px" y="229"', 1)
+                       .replace(">4,080 · 34%<", ">2,080 · 34%<", 1), True,
+                 "a falsified value on a label whose x carries a unit"),
+            ):
+                if mutated == source:
+                    failures.append(f"could not build the {name} fixture (anchor moved)")
+                    continue
+                code, output = run(write(directory, f"{name}.html", mutated))
+                if reject and code == 0:
+                    failures.append(f"{describe} was accepted")
+                elif not reject and code != 0:
+                    failures.append(f"{describe} was rejected: {output.strip()[:160]}")
+                else:
+                    print(f"OK: {describe} reads the way it renders")
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.
