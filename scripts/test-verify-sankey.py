@@ -23,6 +23,7 @@ Exit: 0 all pass, 1 a case failed.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -192,14 +193,28 @@ def main() -> int:
             "a ribbon that leaves from no node bar",
         )
 
-        # 8. Widen every node bar past the window the parser recognises. The
-        #    checker then sees ribbons and no nodes, and must say it checked
-        #    nothing rather than exit clean.
+        # 8. Delete every node bar. The checker then sees ribbons and no nodes,
+        #    and must say it checked nothing rather than exit clean. (It used to
+        #    be enough to WIDEN the bars past the parser window; the rect-shape
+        #    rule now refuses that earlier, so reaching this guard takes an
+        #    actual deletion — and the guard is worth keeping reachable, because
+        #    a vacuous pass is the one failure a green checker cannot show you.)
         case(
             failures, directory, "no-bars",
-            source.replace('width="8" height=', 'width="20" height='),
+            re.sub(r'[ ]*<rect x="\d+" y="\d+" width="8" height="\d+" rx="2"[^>]*/>\n', '', source),
             source, "Nothing here could be checked",
             "a file whose node bars the parser cannot see",
+        )
+
+        # 8a. A rect that is none of the three shapes a sankey draws — not a node
+        #     bar, not a legend swatch, not the full-bleed paper. Painted last it
+        #     covers whatever was measured, and widening the bars is how the
+        #     parser was blinded before the rule existed.
+        case(
+            failures, directory, "fat-bars",
+            source.replace('width="8" height=', 'width="20" height='),
+            source, "neither a node bar, a legend swatch",
+            "a rect that is not any shape this figure draws",
         )
 
         # 8b. Strip every ribbon. Eleven node bars remain, so the file still looks
@@ -347,7 +362,7 @@ def main() -> int:
         ).replace("<style>", "<style>\n    svg path { stroke-width: 40px; }", 1)
         case(
             failures, directory, "css-selector", selector, source,
-            "a stylesheet rule sets stroke-width",
+            "may set only",
             "a hairline widened by a bare element selector",
         )
 
@@ -592,7 +607,7 @@ def main() -> int:
             case(
                 failures, directory, "inherit-css",
                 stripped.replace("<style>", "<style>\n    svg path { fill: none; }", 1),
-                source, "a stylesheet rule sets fill",
+                source, "may set only",
                 "a ribbon whose fill comes from a stylesheet rule",
             )
 
@@ -668,6 +683,86 @@ def main() -> int:
                 failures.append(f"{describe} was rejected: {output.strip()[:160]}")
             else:
                 print(f"OK: {describe} reads the way it renders")
+
+        # 8u. The allowlist audit. Every construct here was ACCEPTED by a
+        #     checker that had already survived eleven review rounds, and every
+        #     one of them renders a figure that lies while every coordinate it
+        #     reads stays correct. They are not a list of seventeen bugs; they
+        #     are one bug seventeen times — a blocklist fails open, so anything
+        #     it was never told about is certified. Each was verified against a
+        #     real browser render before it was closed, and each is pinned here
+        #     because the allowlists that close them are the kind of thing a
+        #     later contributor widens without knowing what they are for.
+        RIBBON = ('<path d="M 520,80 C 636,80 636,88 752,88 L 752,184 '
+                  'C 636,184 636,176 520,176 Z" fill="rgba(235,108,54,0.16)" '
+                  'stroke="#f5f5f5" stroke-width="0.75"/>')
+        if RIBBON not in source:
+            failures.append("could not build the audit fixtures (ribbon anchor moved)")
+        else:
+            def wrapped(open_tag, close):
+                return source.replace(RIBBON, open_tag + RIBBON + close, 1)
+
+            def altered(old, new):
+                return source.replace(RIBBON, RIBBON.replace(old, new, 1), 1)
+
+            def alongside(markup):
+                return source.replace(RIBBON, RIBBON + chr(10) + "      " + markup, 1)
+
+            for name, mutated, expect, describe in (
+                # Containers outside {svg, g}: every one of these is a place an
+                # inherited paint property or a group opacity reaches a ribbon.
+                ("aud-anchor", wrapped('<a fill-opacity="0">', "</a>"),
+                 "does not read", "a ribbon under an <a> that zeroes its fill"),
+                ("aud-anchor-style", wrapped('<a style="opacity:0">', "</a>"),
+                 "does not read", "a ribbon under an <a> with a zero group opacity"),
+                ("aud-switch", wrapped('<switch fill="none">', "</switch>"),
+                 "does not read", "a ribbon under a <switch> that unpaints it"),
+                # Geometry that never draws, but is still counted.
+                ("aud-defs", wrapped("<defs>", "</defs>"),
+                 "inside <defs>", "a ribbon parked in <defs>"),
+                # Attributes that suppress, rescale or repaint.
+                ("aud-syslang", altered("<path ", '<path systemLanguage="zxx" '),
+                 "does not read", "a ribbon suppressed by conditional processing"),
+                ("aud-visibility", wrapped('<g visibility="collapse">', "</g>"),
+                 "a hidden element", "a ribbon hidden by visibility=collapse"),
+                ("aud-paintserver", altered('fill="rgba(235,108,54,0.16)"', 'fill="url(#nope)"'),
+                 "paint server", "a ribbon painted from a paint server"),
+                ("aud-nested-svg", wrapped('<svg x="0" y="0" width="1000" height="500" '
+                                           'viewBox="0 0 1000 250">', "</svg>"),
+                 "nests a second", "a nested <svg> rescaling the figure"),
+                # The attribute scanner. Each of these turns every guard off.
+                ("aud-charref", altered('fill="rgba(235,108,54,0.16)"', 'fill="&#110;one"'),
+                 "paints no fill", "a fill of none written as a character reference"),
+                ("aud-singlequote", altered('stroke-width="0.75"',
+                                            "stroke-width='0.75' style='stroke-width:30'"),
+                 "carries style", "a single-quoted style, invisible to a double-quote scan"),
+                ("aud-duplicate", altered("<path ", '<path fill="none" '),
+                 "paints no fill", "a duplicate fill, where the browser keeps the first"),
+                ("aud-gt-in-value", altered("<path ", '<path aria-label="mobile > desktop" '),
+                 "does not read", "a > inside a quoted value, which truncates a [^>]* capture"),
+                # Ink that is not a ribbon.
+                ("aud-fat-line", alongside('<line x1="150" y1="60" x2="150" y2="440" '
+                                           'stroke="#f5f5f5" stroke-width="40"/>'),
+                 "reads as a band", "a <line> wide enough to read as volume"),
+                ("aud-cover", alongside('<rect x="600" y="60" width="300" height="380" '
+                                        'fill="#f5f5f5"/>'),
+                 "neither a node bar", "a rect painted over the figure"),
+                # A dash that is not a dash.
+                ("aud-zero-gap", alongside('<path d="M 300,440 L 700,440" fill="none" '
+                                           'stroke="#4f5d75" stroke-width="1" '
+                                           'stroke-dasharray="4000 0"/>'),
+                 "neither a readable ribbon", "a dash pattern with no gap, which renders solid"),
+                # CSS reaching the figure.
+                ("aud-css-comment",
+                 source.replace("<style>", "<style>" + chr(10)
+                                + "    svg path { stroke-width/**/: 30px; }", 1),
+                 "may set only", "a comment between a property and its colon"),
+                ("aud-css-transform",
+                 source.replace("<style>", "<style>" + chr(10)
+                                + "    svg path { transform: scaleY(1.4); }", 1),
+                 "may set only", "a CSS transform, which the attribute ban never saw"),
+            ):
+                case(failures, directory, name, mutated, source, expect, describe)
 
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked

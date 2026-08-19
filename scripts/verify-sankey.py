@@ -63,21 +63,35 @@ a clip path, a mask or a hidden element is REFUSED, not checked. Any one of thos
 breaks all five invariants above while every number this checker reads stays
 correct, and catching them properly would mean reimplementing a browser.
 
-The same applies one level down, and it is stated as an invariant rather than a
-blocklist because the indirect routes do not enumerate - a class, an inline
-style, a bare element selector, a rule on a container, an inherited attribute.
-Patching them one at a time is an infinite ladder, so the rule is stated over two
-sets and both are closed. The PROPERTIES: fill, fill-opacity, opacity and
-stroke-width - fill decides whether a ribbon renders at all, stroke-width decides
-how wide it looks. The PLACES: they may appear only as a direct attribute on the
-element they paint, so no <path>, <rect>, <svg> or <g> may carry a `style` or a
-`class`, no container may carry them as attributes, and no stylesheet may declare
-them. Every one of those reaches a ribbon without appearing on it. Each of the
-three times this was narrowed to one property or one place, the next review found
-the sibling that had been left open.
+Underneath that sits the stance the rest of the file depends on, and it is worth
+stating plainly because it was learned the expensive way. Every guard here began
+as a BLOCKLIST, and each was patched three times over: stroke-width but not fill,
+geometry but not containers, `0` but not `0%`, `4foo` but not `4cap`. A blocklist
+fails OPEN - whatever it was never told about is certified - and an audit of this
+file found seventeen constructs it certified as clean, each of which renders a
+figure that lies while every number read here stays correct. An `<a
+fill-opacity="0">` erases every ribbon under it. `<defs>` holds geometry that
+never draws. `systemLanguage` suppresses an element. A nested `<svg>` rescales the
+figure. A stylesheet can set `d` outright. A single-quoted attribute is invisible
+to a scan built for double quotes.
 
-Declining to certify is the honest answer in both cases, and it costs nothing: no
-shipped sankey uses any of them.
+So `certify_readable` runs before anything else and works from ALLOWLISTS -
+elements, attributes, and the CSS properties a rule reaching the figure may set.
+It fails CLOSED: a construct this checker has never been taught is a REFUSAL, not
+a pass. When SVG or CSS grows something new, the cost of that staleness is a
+rejection naming the thing it did not recognise - loud, and one line to fix -
+rather than a silent certification of a figure that lies. That asymmetry is the
+whole design.
+
+The attribute scan underneath it is a small tokeniser rather than a
+`name="value"` shape match, because the shape match was wrong four ways at once,
+each of which turned every guard above into a no-op: single-quoted and unquoted
+values were not seen at all, a repeated attribute resolved opposite to a browser
+(which keeps the FIRST), character references were never decoded, and a `>`
+inside a quoted value ended the element early for every pattern built on `[^>]*`.
+
+Declining to certify is the honest answer throughout, and it costs nothing: no
+shipped sankey uses any of it.
 
 Pure Python and no browser, like every other gate in this repo.
 
@@ -182,7 +196,45 @@ RECT_RE = re.compile(
     re.IGNORECASE,
 )
 TEXT_RE = re.compile(r"<text\b(?P<attrs>[^>]*)>(?P<body>.*?)</text>", re.IGNORECASE | re.DOTALL)
-ATTR_RE = re.compile(r'(?P<name>[\w:-]+)="(?P<value>[^"]*)"')
+# Reading attributes with a `name="value"` shape looked fine and was wrong four
+# ways at once, each of which turns EVERY guard below into a no-op without
+# touching a coordinate: a single-quoted or unquoted value is simply not seen,
+# so style='stroke-width:30' sails past the ban on style; a repeated attribute
+# resolves the opposite way from a browser, which keeps the FIRST; a character
+# reference is never decoded, so fill="&#110;one" reads as a colour named
+# "&#110;one"; and a ">" inside a quoted value ends the element early for any
+# pattern built on [^>]*. So this is a small tokeniser rather than a shape
+# match, and it is the ONE place markup becomes attributes.
+OPEN_TAG_RE = re.compile(
+    r"""<(?P<tag>[a-zA-Z][\w:.-]*)(?P<attrs>(?:"[^"]*"|'[^']*'|[^>"'])*)/?>"""
+)
+ATTRIBUTE_RE = re.compile(
+    r"""(?P<name>[^\s=/>]+)\s*(?:=\s*(?P<value>"[^"]*"|'[^']*'|[^\s>]*))?"""
+)
+COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+def attributes(raw: str) -> dict:
+    """One element's attributes, resolved the way a browser resolves them."""
+    found: dict = {}
+    for m in ATTRIBUTE_RE.finditer(raw):
+        name = m.group("name").lower()
+        value = m.group("value") or ""
+        if len(value) >= 2 and value[0] in ('"', "'") and value[-1] == value[0]:
+            value = value[1:-1]
+        if name not in found:          # a browser keeps the FIRST of a repeat
+            found[name] = html.unescape(value)
+    return found
+
+
+def elements(source: str):
+    """Every element in document order, with comments blanked first so one can
+    neither hide an element nor contribute one that never renders. Offsets are
+    preserved, so a finding still points at the right line."""
+    blanked = COMMENT_RE.sub(lambda m: " " * len(m.group(0)), source)
+    for m in OPEN_TAG_RE.finditer(blanked):
+        yield m.group("tag").lower(), attributes(m.group("attrs")), m.start()
+
 TAG_RE = re.compile(r"<[^>]+>")
 # The value line is the only label in a node's block that STARTS with a digit:
 # the name starts with a letter and the sublabel with an em dash. Anchor on the
@@ -217,7 +269,11 @@ OPAQUE_CONSTRUCTS = (
     (re.compile(r"\bclip-path\s*[=:]", re.IGNORECASE), "a clip path"),
     (re.compile(r"\bmask\s*=", re.IGNORECASE), "a mask"),
     (re.compile(r"\bdisplay\s*[:=]\s*[\"']?\s*none", re.IGNORECASE), "a hidden element"),
-    (re.compile(r"\bvisibility\s*[:=]\s*[\"']?\s*hidden", re.IGNORECASE), "a hidden element"),
+    # `collapse` is the second spelling of hidden, and on everything except a
+    # table row it means exactly `hidden`. Matching one of the two was the same
+    # mistake as matching one spelling of zero.
+    (re.compile(r"\bvisibility\s*[:=]\s*[\"']?\s*(?:hidden|collapse)", re.IGNORECASE),
+     "a hidden element"),
 )
 # Self-test at import: a pattern that cannot match is a check that does not
 # exist, and it fails open. That has now happened twice - an escaping slip
@@ -425,7 +481,7 @@ def is_dashed(value: str) -> bool:
     tokens = [t for t in re.split(r"[,\s]+", value.strip()) if t]
     if not tokens:
         return False
-    positive = False
+    lengths = []
     for token in tokens:
         parsed = LENGTH_RE.match(token)
         if not parsed:
@@ -435,8 +491,15 @@ def is_dashed(value: str) -> bool:
         length = float(parsed.group("number"))
         if length < 0:
             return False
-        positive = positive or length > 0
-    return positive
+        lengths.append(length)
+    # The list alternates dash, gap, dash, gap; an odd list is repeated once to
+    # make it even. So it takes a positive DASH and a positive GAP to draw a
+    # dashed line: "4000 0" is a 4000-long dash with nothing between, which is
+    # a solid line with extra steps, and "0 4" is a run of nothing at all.
+    if len(lengths) % 2:
+        lengths = lengths * 2
+    dashes, gaps = lengths[0::2], lengths[1::2]
+    return any(d > 0 for d in dashes) and any(g > 0 for g in gaps)
 
 
 def is_non_volume_path(attrs: dict) -> bool:
@@ -481,7 +544,7 @@ def parse_bars(source: str) -> list[Bar]:
 def parse_ribbons(source: str, findings: list[str], name: str) -> list[Ribbon]:
     ribbons: list[Ribbon] = []
     for m in PATH_RE.finditer(source):
-        attrs = dict(ATTR_RE.findall(m.group("attrs")))
+        attrs = attributes(m.group("attrs"))
         d = attrs.get("d", "")
         commands = [c.upper() for c in COMMAND_RE.findall(d)]
         nums = [float(v) for v in NUMBER_RE.findall(d)]
@@ -527,7 +590,7 @@ def parse_ribbons(source: str, findings: list[str], name: str) -> list[Ribbon]:
 def attach_values(source: str, bars: list[Bar]) -> None:
     """Bind each bar to the value line printed in its own label block."""
     for m in TEXT_RE.finditer(source):
-        attrs = {a.group("name"): a.group("value") for a in ATTR_RE.finditer(m.group("attrs"))}
+        attrs = attributes(m.group("attrs"))
         try:
             x, y = float(attrs["x"]), float(attrs["y"])
         except (KeyError, ValueError):
@@ -558,6 +621,181 @@ def attach_values(source: str, bars: list[Bar]) -> None:
         if host.value is None:
             host.value = host.values[0][0]
             host.label = body
+
+
+# === CERTIFY ONLY WHAT CAN BE READ ==========================================
+#
+# Every guard above this line is a BLOCKLIST, and each was patched three times:
+# stroke-width but not fill, geometry but not containers, `0` but not `0%`,
+# `4foo` but not `4cap`. A blocklist fails OPEN - whatever it has not been told
+# about is certified - and SVG has far more ways to render differently than any
+# list will hold. An audit of this file found seventeen, every one of which the
+# checks below certified as clean: `<a fill-opacity="0">` erases every ribbon
+# under it, `<defs>` holds geometry that never draws, `systemLanguage` suppresses
+# an element, a nested `<svg>` rescales the figure, a stylesheet can set `d`
+# outright, and a single-quoted attribute is invisible to a scan built for
+# double quotes.
+#
+# So the sets below are ALLOWLISTS and they fail CLOSED: an element, attribute
+# or CSS property this checker was never taught is a REFUSAL, not a pass.
+# Staleness then costs a rejection naming the thing it did not know - loud, and
+# one line to fix - rather than a silent certification of a figure that lies.
+#
+# Derived from the three shipped variants, plus the few constructs the type
+# reference documents but the shipped example does not happen to use.
+ALLOWED_TAGS = frozenset((
+    # page chrome
+    "html", "head", "meta", "title", "link", "style", "body",
+    "div", "h1", "h3", "p", "span",
+    # the figure
+    "svg", "g", "desc", "defs", "pattern", "circle", "rect", "path", "line", "text",
+))
+SVG_TAGS = frozenset((
+    "svg", "g", "desc", "title", "defs", "pattern", "circle", "rect", "path",
+    "line", "text",
+))
+ALLOWED_ATTRS = frozenset((
+    "aria-labelledby", "charset", "class", "content", "cx", "cy", "d", "fill",
+    "font-family", "font-size", "font-weight", "height", "href", "id", "lang",
+    "letter-spacing", "name", "opacity", "patternunits", "r", "rel", "role",
+    "rx", "stroke", "stroke-width", "text-anchor", "viewbox", "width",
+    "x", "x1", "x2", "xmlns", "y", "y1", "y2",
+    # documented in references/type-sankey.md, unused by the shipped example
+    "fill-opacity", "stroke-dasharray", "stroke-opacity", "stroke-linecap",
+    # Named so the generic "attribute I do not read" message does not fire on
+    # top of the two dedicated ones, which say something more useful.
+    "style", "transform", "clip-path", "mask", "visibility",
+))
+# A CSS rule reaches the figure when its selector names an SVG element or matches
+# everything. Such a rule may declare only properties that cannot move, resize,
+# repaint or hide geometry: the shipped files need `svg { width; min-width;
+# display }` and the `*` reset, and nothing else has a reason to.
+SVG_SELECTOR_TOKENS = frozenset(
+    set(SVG_TAGS) | {"g", "tspan", "use", "image", "polygon", "polyline", "ellipse"}
+)
+SAFE_ON_SVG_PROPS = frozenset((
+    "box-sizing", "margin", "padding", "width", "min-width", "max-width", "display",
+))
+SELECTOR_TOKEN_RE = re.compile(r"[a-z][\w-]*", re.IGNORECASE)
+RULE_RE = re.compile(r"(?P<selector>[^{}]+)\{(?P<body>[^{}]*)\}")
+CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+DEFS_BLOCK_RE = re.compile(r"<defs\b[^>]*>(?P<body>.*?)</defs>", re.IGNORECASE | re.DOTALL)
+LEGEND_SWATCH = (16.0, 10.0)
+
+
+def _length(raw):
+    """A length as a float, or None when it is not one this checker can read."""
+    parsed = LENGTH_RE.match((raw or "").strip())
+    return float(parsed.group("number")) if parsed else None
+
+
+def certify_readable(name: str, source: str) -> list[str]:
+    """Refuse anything this checker cannot read, before it reads anything else.
+
+    An empty result means every construct in the file is one the checks below
+    genuinely understand - which is the only condition under which their silence
+    is evidence that the figure is honest rather than evidence that it is opaque.
+    """
+    findings: list[str] = []
+
+    def refuse(offset: int, why: str) -> None:
+        findings.append(f"{name}:{line_of(source, offset)}: {why}")
+
+    svg_roots = 0
+    for tag, attrs, offset in elements(source):
+        if tag not in ALLOWED_TAGS:
+            refuse(offset, f"uses <{tag}>, which this checker does not read. An element "
+                           f"it cannot read may paint, hide, clone or move a ribbon while "
+                           f"every coordinate here stays correct, so refusing is the "
+                           f"honest answer — teach it what <{tag}> does before allowing it")
+            continue
+        for attribute in sorted(attrs):
+            if attribute not in ALLOWED_ATTRS:
+                refuse(offset, f"<{tag}> carries {attribute!r}, which this checker does "
+                               f"not read. Conditional processing, filters, clones and "
+                               f"paint servers all arrive as an attribute and all change "
+                               f"what renders without changing a number here")
+        if tag in SVG_TAGS and ("style" in attrs or "class" in attrs):
+            carried = " and ".join(k for k in ("style", "class") if k in attrs)
+            refuse(offset, f"<{tag}> carries {carried}, which can set a paint property "
+                           f"from outside the attributes this checker reads — and on a "
+                           f"container it reaches every ribbon below it. A fill decides "
+                           f"whether a shape renders at all, and stroke width is apparent "
+                           f"volume: under stroke-width:30 a ribbon draws 30px wider than "
+                           f"the fill it is measured by. Paint belongs in attributes on "
+                           f"the element it paints, so what renders is what is measured")
+        if tag == "svg":
+            svg_roots += 1
+            if svg_roots > 1:
+                refuse(offset, "nests a second <svg>, which establishes a viewport of its "
+                               "own — a transform written without the word, rescaling "
+                               "every ribbon under it while the coordinates stay as "
+                               "authored")
+        # The full-bleed rect is the paper and its texture. It carries no volume
+        # and nothing is measured against it, so a pattern fill there is the one
+        # place a paint server says nothing about the flow.
+        full_bleed = (attrs.get("width", "").strip() == "100%"
+                      and attrs.get("height", "").strip() == "100%")
+        for paint in (() if full_bleed else ("fill", "stroke")):
+            if attrs.get(paint, "").strip().lower().startswith("url("):
+                refuse(offset, f"<{tag}> paints its {paint} from a paint server, which can "
+                               f"resolve to a fully transparent gradient or to nothing at "
+                               f"all. This checker cannot follow the reference, so it "
+                               f"cannot say whether the shape reaches the page")
+        if tag == "rect":
+            raw_w = (attrs.get("width") or "").strip()
+            raw_h = (attrs.get("height") or "").strip()
+            if raw_w == "100%" and raw_h == "100%":
+                continue                                    # the paper, or its texture
+            width, height = _length(raw_w), _length(raw_h)
+            if (width, height) == LEGEND_SWATCH:
+                continue                                    # a legend key
+            if width is None or not (BAR_MIN_W <= width <= BAR_MAX_W):
+                refuse(offset, f"draws a <rect> {raw_w or '?'}x{raw_h or '?'}, which is "
+                               f"neither a node bar, a legend swatch, nor the full-bleed "
+                               f"paper. A rect that is none of those is ink laid over the "
+                               f"figure, and painted last it covers whatever was just "
+                               f"measured")
+        if tag == "line":
+            width_px, why = stroke_width_px(attrs)
+            if why or width_px is None:
+                refuse(offset, f"<line> has {why}")
+            elif width_px > NON_VOLUME_MAX_STROKE:
+                refuse(offset, f"draws a <line> {width_px:g}px wide, which reads as a band "
+                               f"of volume. A rule here is a hairline; volume is a ribbon")
+
+    # <defs> is a definitions block: its contents render only where something
+    # references them. The shipped files use it for the dot pattern and nothing
+    # else, so a ribbon or a node bar parked in there draws nowhere while every
+    # sum below still counts it — conservation balancing over a shape that is
+    # not on the page.
+    for block in DEFS_BLOCK_RE.finditer(source):
+        for tag, _, offset in elements(block.group("body")):
+            if tag in ("path", "rect", "line"):
+                refuse(block.start("body") + offset,
+                       f"puts a <{tag}> inside <defs>, where it defines a shape rather "
+                       f"than drawing one. Every check below would still count it, so "
+                       f"the figure would balance over geometry no reader can see")
+
+    for block in STYLE_BLOCK_RE.finditer(source):
+        body = CSS_COMMENT_RE.sub(" ", block.group("css"))
+        for rule in RULE_RE.finditer(body):
+            selector = rule.group("selector").strip()
+            tokens = {t.lower() for t in SELECTOR_TOKEN_RE.findall(selector)}
+            if not (tokens & SVG_SELECTOR_TOKENS or "*" in selector):
+                continue                                    # page chrome only
+            for declaration in rule.group("body").split(";"):
+                if ":" not in declaration:
+                    continue
+                prop = declaration.split(":", 1)[0].strip().lower()
+                if prop and prop not in SAFE_ON_SVG_PROPS:
+                    refuse(block.start(),
+                           f"a stylesheet rule for {selector!r} sets {prop!r}. A rule that "
+                           f"reaches the figure may set only "
+                           f"{', '.join(sorted(SAFE_ON_SVG_PROPS))} — anything else "
+                           f"repaints, resizes, moves or hides geometry from a place no "
+                           f"attribute records")
+    return findings
 
 
 def check(path: Path) -> list[str]:
@@ -591,7 +829,7 @@ def check(path: Path) -> list[str]:
     # this file happens to use. Any element, because a node bar or a label
     # turned invisible is the same class of lie as a ribbon.
     for m in ANY_ELEMENT_RE.finditer(source):
-        raw = dict(ATTR_RE.findall(m.group("attrs"))).get("opacity")
+        raw = attributes(m.group("attrs")).get("opacity")
         if raw is None:
             continue
         opacity, why = alpha_value(raw)
@@ -607,27 +845,14 @@ def check(path: Path) -> list[str]:
                 f"every coordinate this checker reads stays correct — an invisible "
                 f"ribbon still balances, and an invisible node bar still measures"
             )
-    # Same principle, one level down, over every element that can paint or be
-    # painted through: nothing here may carry a `style` or a `class`. Either can
-    # set a paint property from somewhere this checker does not read, and on an
-    # <svg> or <g> it reaches every ribbon below it — which is the gap left by
-    # banning style/class on geometry and paint ATTRIBUTES on containers, and
-    # never the intersection. A ribbon under style="stroke-width:30" renders
-    # 30px wider than the fill it is measured by, one under class="fat" is a
-    # band, and one under an ancestor's fill:none is not there at all.
-    for m in STYLED_GEOMETRY_RE.finditer(source):
-        attrs = dict(ATTR_RE.findall(m.group("attrs")))
-        indirect = [k for k in ("style", "class") if k in attrs]
-        if indirect:
-            findings.append(
-                f"{name}:{line_of(source, m.start())}: <{m.group('tag').lower()}> carries "
-                f"{' and '.join(indirect)}, which can set a paint property from outside "
-                f"the attributes this checker reads — and on a container it reaches every "
-                f"ribbon below it. `fill` decides whether a shape renders at all, and "
-                f"stroke width is apparent volume: under stroke-width:30 a ribbon draws "
-                f"30px wider than the fill it is measured by. Paint belongs in attributes "
-                f"on the element it paints, so what renders is what is measured"
-            )
+    # And everything the checker has never been taught. This runs after the
+    # constructs above so that a transform is reported as a transform, not as an
+    # unrecognised attribute, and before everything below because none of it
+    # means anything on a file whose markup cannot be read.
+    findings.extend(certify_readable(name, source))
+    if findings:
+        return findings
+
     # And the same principle stated as an invariant rather than a blocklist,
     # because the indirect routes do not enumerate: a class, a bare element
     # selector, a rule on a container, an inherited attribute, a media query.
@@ -647,7 +872,7 @@ def check(path: Path) -> list[str]:
                     f"has to be readable from the shape itself"
                 )
     for m in CONTAINER_RE.finditer(source):
-        attrs = dict(ATTR_RE.findall(m.group("attrs")))
+        attrs = attributes(m.group("attrs"))
         for prop in INDIRECT_PAINT_PROPS:
             if prop in attrs:
                 findings.append(
@@ -662,7 +887,7 @@ def check(path: Path) -> list[str]:
     # than the volume it is credited with. A separator is a hairline; anything
     # thicker is being used as width, and width is the encoding.
     for m in STYLED_GEOMETRY_RE.finditer(source):
-        attrs = dict(ATTR_RE.findall(m.group("attrs")))
+        attrs = attributes(m.group("attrs"))
         if "stroke-width" not in attrs:
             continue
         width, why = stroke_width_px(attrs)
