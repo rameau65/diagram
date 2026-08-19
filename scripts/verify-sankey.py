@@ -344,26 +344,39 @@ class Ribbon:
         return (self.x0 + self.x1) / 2
 
 
-def stroke_width_px(attrs: dict) -> tuple[float | None, str | None]:
-    """Stroke width in px, or a reason it cannot be read.
+def length_px(raw: str | None) -> tuple[float | None, str | None]:
+    """A length in px, or a reason it cannot be read.
 
-    The ONE place stroke width is parsed. There were briefly two, and a fix for
-    unit-bearing lengths landed on only one of them - so the width cap accepted
-    "0.75px" while the non-volume exemption right beside it did not.
+    The ONE place a length becomes a number, for every attribute that carries
+    one: stroke widths, bar widths, bar heights, bar coordinates. There were
+    briefly three, each having learned a different part of the job - one knew
+    units, one took the numeric part and threw the unit away (so a bar declared
+    `8em` measured 8px and every sum below was computed against a bar that is
+    not that size), and one demanded bare digits in a fixed attribute order.
+
+    A relative unit is refused rather than guessed. `em` resolves against a font
+    and `%` and `vw` against a viewport, none of which this checker sees, so any
+    number it produced for them would be invented.
     """
-    raw = attrs.get("stroke-width")
-    if raw is None:
-        return 1.0, None                      # SVG's initial value
-    parsed = LENGTH_RE.match(raw.strip())
+    parsed = LENGTH_RE.match((raw or "").strip())
     if not parsed:
-        return None, f"stroke-width={raw!r} is not a length this checker can read"
+        return None, f"{raw!r} is not a length this checker can read"
     unit = parsed.group("unit").lower()
     if unit not in PX_PER_UNIT:
         return None, (
-            f"stroke-width={raw!r} carries {unit!r}, which resolves against a font or "
-            f"viewport this checker never sees"
+            f"{raw!r} carries {unit!r}, which resolves against a font or viewport "
+            f"this checker never sees"
         )
     return float(parsed.group("number")) * PX_PER_UNIT[unit], None
+
+
+def stroke_width_px(attrs: dict) -> tuple[float | None, str | None]:
+    """Stroke width in px, defaulting to SVG's initial value when absent."""
+    raw = attrs.get("stroke-width")
+    if raw is None:
+        return 1.0, None                      # SVG's initial value
+    width, why = length_px(raw)
+    return width, (f"stroke-width={why}" if why else None)
 
 
 def fill_alpha(value: str) -> tuple[float | None, str | None]:
@@ -546,7 +559,7 @@ def parse_bars(source: str) -> list[Bar]:
         painted, _why = paints_a_fill(attrs)
         if painted is False:
             continue                      # invisible: not a bar, and not measured
-        box = [_length(attrs.get(k)) for k in ("x", "y", "width", "height")]
+        box = [length_px(attrs.get(k))[0] for k in ("x", "y", "width", "height")]
         if any(v is None for v in box):
             continue
         x, y, w, h = box
@@ -700,10 +713,6 @@ DEFS_BLOCK_RE = re.compile(r"<defs\b[^>]*>(?P<body>.*?)</defs>", re.IGNORECASE |
 LEGEND_SWATCH = (16.0, 10.0)
 
 
-def _length(raw):
-    """A length as a float, or None when it is not one this checker can read."""
-    parsed = LENGTH_RE.match((raw or "").strip())
-    return float(parsed.group("number")) if parsed else None
 
 
 def certify_readable(name: str, source: str) -> list[str]:
@@ -748,6 +757,16 @@ def certify_readable(name: str, source: str) -> list[str]:
                                "own — a transform written without the word, rescaling "
                                "every ribbon under it while the coordinates stay as "
                                "authored")
+        # A paint value this checker cannot read is refused rather than assumed
+        # either way. Assuming it paints counts a shape that may not be there;
+        # assuming it does not drops a shape that is. `parse_bars` and
+        # `parse_ribbons` below can therefore both treat "not False" as painted,
+        # because an undecidable fill never reaches them.
+        if tag in SVG_TAGS:
+            _painted, why_paint = paints_a_fill(attrs)
+            if why_paint:
+                refuse(offset, f"<{tag}> has a paint this checker cannot read: {why_paint}")
+
         # The full-bleed rect is the paper and its texture. It carries no volume
         # and nothing is measured against it, so a pattern fill there is the one
         # place a paint server says nothing about the flow.
@@ -764,7 +783,13 @@ def certify_readable(name: str, source: str) -> list[str]:
             raw_h = (attrs.get("height") or "").strip()
             if raw_w == "100%" and raw_h == "100%":
                 continue                                    # the paper, or its texture
-            width, height = _length(raw_w), _length(raw_h)
+            width, why_w = length_px(raw_w)
+            height, why_h = length_px(raw_h)
+            if why_w or why_h:
+                refuse(offset, f"draws a <rect> whose size cannot be read: {why_w or why_h}. "
+                               f"A bar height IS the volume it claims, so a size this "
+                               f"checker has to guess at is a sum it cannot stand behind")
+                continue
             if (width, height) == LEGEND_SWATCH:
                 continue                                    # a legend key
             if width is None or not (BAR_MIN_W <= width <= BAR_MAX_W):

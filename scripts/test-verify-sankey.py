@@ -813,6 +813,52 @@ def main() -> int:
                 else:
                     print(f"OK: {describe} reads the way it renders")
 
+        # 8w. Lengths and paints the checker must not guess at.
+        def rebar(old, new):
+            return source.replace(BAR, BAR.replace(old, new, 1), 1)
+
+        #
+        #     A relative unit resolves against a font or a viewport that no gate
+        #     here can see, so `width="8em"` was being read as 8px and every sum
+        #     below computed against a bar that is not that size. An absolute
+        #     one is arithmetic and must still work: 6pt IS 8px, and that bar is
+        #     a bar. And a paint that cannot be parsed is refused rather than
+        #     assumed — assuming it paints counts a shape that may not be there,
+        #     assuming it does not drops one that is.
+        for name, mutated, reject, describe in (
+            ("len-em", rebar('width="8"', 'width="8em"'), True,
+             "a bar width in em, which resolves against a font"),
+            ("len-pct", rebar('height="204"', 'height="204%"'), True,
+             "a bar height in %, which resolves against a viewport"),
+            ("len-vw", rebar('x="752"', 'x="752vw"'), True,
+             "a bar coordinate in vw"),
+            ("len-pt", rebar('width="8"', 'width="6pt"'), False,
+             "a bar width in pt, which is exactly 8px"),
+            ("len-px", rebar('width="8"', 'width="8px"'), False,
+             "a bar width in px"),
+            ("paint-bad-fn", rebar('fill="#2d3142"', 'fill="rgba(45,49,66,zz)"'), True,
+             "a bar fill whose alpha cannot be read"),
+            ("paint-bad-fo", rebar('fill="#2d3142"',
+                                   'fill="#2d3142" fill-opacity="abc"'), True,
+             "a bar fill-opacity that is not a number"),
+            ("paint-hex5", rebar('fill="#2d3142"', 'fill="#2d314"'), True,
+             "a five-digit hex, which is not a colour"),
+            ("paint-hex4", rebar('fill="#2d3142"', 'fill="#2d31"'), False,
+             "a four-digit hex, which is RGBA and legal"),
+            ("paint-hex8-zero", rebar('fill="#2d3142"', 'fill="#2d314200"'), True,
+             "an eight-digit hex whose alpha is zero"),
+        ):
+            if mutated == source:
+                failures.append(f"could not build the {name} fixture (anchor moved)")
+                continue
+            code, output = run(write(directory, f"{name}.html", mutated))
+            if reject and code == 0:
+                failures.append(f"{describe} was accepted")
+            elif not reject and code != 0:
+                failures.append(f"{describe} was rejected: {output.strip()[:160]}")
+            else:
+                print(f"OK: {describe} reads the way it renders")
+
         # 9. Both polarities of the cross-variant check. --all reads the asset
         #    directory, so the variants are copied out, mutated, and checked
         #    against a checker pointed at the copy.
