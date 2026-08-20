@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify that routing and browsing surfaces stay in sync with the skill.
 
-Seven drift classes, each of which has shipped before:
+Eight drift classes, each of which has shipped before:
 
 1. The SKILL.md frontmatter description is the only text an agent sees before
    deciding to load the skill — every visual type in the selection table must
@@ -17,6 +17,9 @@ Seven drift classes, each of which has shipped before:
    drift, because they are four separate copies of one sentence.
 7. Factory Droid's README install commands and native manifest path must agree
    with the package metadata instead of becoming a second hand-maintained API.
+8. An import command that writes the visual-type count as a numeral has to be
+   edited by every PR that adds a type — and is the one file such a PR has no
+   reason to open. Both commands were left at 27 while the table moved on.
 """
 
 from __future__ import annotations
@@ -205,6 +208,54 @@ def check_factory_install_surface(errors: list[str], root: Path) -> None:
         )
 
 
+# A command that spells the type count out has to be edited by every PR that
+# adds a type, and is the one file such a PR has no reason to open. Both import
+# commands were left at 27 while the selection table moved on.
+# The phrasing varies, so match the count rather than the one sentence it went
+# stale in. Two forms carry it: the bare count standing in for the table
+# (`one of the 27`), and a count attached to the taxonomy noun with room for
+# adjectives between, in either order (`28 visual types`, `28 supported visual
+# diagram types`, `28 types of visual diagrams`). Those clauses insist on that
+# noun so an unrelated quantity — `accepts 2 file types` — is not rejected by a
+# gate about the visual taxonomy.
+#
+# Every gap is whitespace-tolerant because both commands already wrap the
+# sentence that carried the stale count, so a count can land just after the
+# wrap. That is why the whole file is searched at once and the line is derived
+# from the match offset rather than iterating lines.
+#
+# Word-form numerals (`Twenty-eight visual types`) are out of scope; README and
+# the docstring say "numeral" so the gate does not claim more than it checks.
+HARDCODED_COUNT_RE = re.compile(
+    r"one\s+of\s+(?:the\s+)?\d+\b"
+    r"|\b\d+\s+(?:[\w-]+\s+){0,2}?(?:visual|diagram)[\s-]+types?\b"
+    r"|\b\d+\s+types?\s+of\s+(?:[\w-]+\s+){0,2}?diagrams?\b",
+    re.IGNORECASE,
+)
+COUNT_SURFACES = (
+    Path("commands/import-drawio.md"),
+    Path("commands/import-mermaid.md"),
+)
+
+
+def check_type_counts(errors: list[str], root: Path) -> None:
+    """No routing surface may write the visual-type count as a numeral."""
+    for relative in COUNT_SURFACES:
+        path = root / relative
+        if not path.is_file():
+            errors.append(f"type-count surface is missing: {relative.as_posix()}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        for match in HARDCODED_COUNT_RE.finditer(text):
+            number = text.count("\n", 0, match.start()) + 1
+            phrase = " ".join(match.group(0).split())
+            errors.append(
+                f"{relative.as_posix()}:{number} hardcodes the visual-type count "
+                f"({phrase!r}); point at SKILL.md \u00a73 instead so adding a type "
+                f"cannot leave it stale"
+            )
+
+
 MANIFEST_DESCRIPTIONS = (
     (Path(".claude-plugin/plugin.json"), ("description",)),
     (Path(".claude-plugin/marketplace.json"), ("description",)),
@@ -271,6 +322,7 @@ def main() -> int:
         SKILL.parent,
     )
     check_profile_surfaces(errors, ROOT)
+    check_type_counts(errors, ROOT)
     if errors:
         print("FAIL docs sync")
         for error in errors:
@@ -278,7 +330,8 @@ def main() -> int:
         return 1
     print(
         "OK docs sync: description hooks, gallery reachability, README tree, "
-        "reference links, profile surfaces, manifest descriptions, Factory install contract"
+        "reference links, profile surfaces, manifest descriptions, "
+        "Factory install contract, type counts"
     )
     return 0
 
